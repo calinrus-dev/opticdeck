@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/semadesk/internal/notify"
 	"github.com/calinrus-dev/semadesk/internal/web"
 	"github.com/gorilla/websocket"
 )
@@ -88,6 +88,19 @@ type Server struct {
 	hostInputToken   string
 	hostMonitorScale float64
 	hostController   *websocket.Conn
+	startedAt        time.Time
+	lastActivity     time.Time
+	revCh            chan struct{}
+	history          []model.ReportEntry
+	actionsTotal     int
+	actionsOK        int
+	actionsFailed    int
+	staleCount       int
+	capturesTotal    int
+	launchesTotal    int
+	actionDurationMS int64
+	notifier         *notify.Notifier
+	prefs            model.Preferences
 }
 
 type diff struct {
@@ -117,7 +130,15 @@ func New(cfg Config, engine Engine, desktop Desktop, launch func([]string) (int,
 		return nil, errors.New("RFB backend must be an absolute Unix socket path")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{cfg: cfg, engine: engine, desktop: desktop, launch: launch, stop: stop, ctx: ctx, cancel: cancel, refreshes: make(chan struct{}, 1), clients: map[string]*client{}, rfbs: map[*websocket.Conn]net.Conn{}, nodes: map[string]model.Node{}}
+	now := time.Now().UTC()
+	s := &Server{
+		cfg: cfg, engine: engine, desktop: desktop, launch: launch, stop: stop,
+		ctx: ctx, cancel: cancel, refreshes: make(chan struct{}, 1),
+		clients: map[string]*client{}, rfbs: map[*websocket.Conn]net.Conn{},
+		nodes: map[string]model.Node{}, startedAt: now, lastActivity: now,
+		revCh: make(chan struct{}),
+		prefs: model.Preferences{SoundEnabled: true, NotifyEnabled: true, DNDFullscreen: true, SoundInFullscreen: false},
+	}
 	w, h := desktop.Size()
 	if w <= 0 || h <= 0 {
 		w, h = cfg.Width, cfg.Height
@@ -127,8 +148,18 @@ func New(cfg Config, engine Engine, desktop Desktop, launch func([]string) (int,
 		return nil, errors.New("invalid framebuffer size")
 	}
 	s.snapshot = model.Snapshot{Type: "snapshot", Revision: 1, Width: w, Height: h, Nodes: []model.Node{}}
-	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	s.http = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	return s, nil
+}
+
+// SetNotifier attaches a host audio/notification dispatcher to the server.
+func (s *Server) SetNotifier(n *notify.Notifier) {
+	s.mu.Lock()
+	s.notifier = n
+	if n != nil {
+		s.prefs = n.Preferences()
+	}
+	s.mu.Unlock()
 }
 
 func (s *Server) Serve(listener net.Listener) error {
@@ -174,6 +205,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("/api/agent-status", s.agentStatusHTTP)
 	mux.HandleFunc("/api/capture", s.captureHTTP)
 	mux.HandleFunc("/api/clipboard", s.clipboardHTTP)
+	mux.HandleFunc("/api/report", s.reportHTTP)
+	mux.HandleFunc("/api/windows", s.windowsHTTP)
+	mux.HandleFunc("/api/window", s.windowHTTP)
+	mux.HandleFunc("/api/wait", s.waitHTTP)
+	mux.HandleFunc("/api/notify", s.notifyHTTP)
+	mux.HandleFunc("/api/preferences", s.preferencesHTTP)
 	mux.HandleFunc("/ws", s.handleWS)
 	mux.HandleFunc("/rfb", s.handleRFB)
 	mux.Handle("/", http.FileServer(http.FS(web.FS())))
@@ -262,7 +299,23 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	result := map[string]any{"ok": true, "revision": s.snapshot.Revision, "width": s.snapshot.Width, "height": s.snapshot.Height, "nodes": len(s.nodes), "control": s.control, "semantic_error": s.lastError, "agent_status": s.agentStatus}
+	summary := s.summaryLocked()
+	prefs := s.prefs
+	if s.notifier != nil {
+		prefs = s.notifier.Preferences()
+	}
+	result := map[string]any{
+		"ok":             true,
+		"revision":       s.snapshot.Revision,
+		"width":          s.snapshot.Width,
+		"height":         s.snapshot.Height,
+		"nodes":          len(s.nodes),
+		"control":        s.control,
+		"semantic_error": s.lastError,
+		"agent_status":   s.agentStatus,
+		"summary":        summary,
+		"preferences":    prefs,
+	}
 	s.mu.Unlock()
 	writeJSON(w, 200, result)
 }
@@ -270,6 +323,20 @@ func (s *Server) snapshotLocked() model.Snapshot {
 	result := s.snapshot
 	result.Control = s.control
 	result.AgentStatus = s.agentStatus
+	sum := s.summaryLocked()
+	result.Summary = &sum
+	prefs := s.prefs
+	if s.notifier != nil {
+		prefs = s.notifier.Preferences()
+	}
+	result.Preferences = &prefs
+	if len(s.history) > 0 {
+		start := 0
+		if len(s.history) > 100 {
+			start = len(s.history) - 100
+		}
+		result.History = append([]model.ReportEntry(nil), s.history[start:]...)
+	}
 	return result
 }
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +359,7 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) watch() {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	changes, events := s.engine.Changes(), s.desktop.Events()
 	var timer *time.Timer
@@ -308,6 +375,7 @@ func (s *Server) watch() {
 			timer.Stop()
 		}
 	}()
+	lastTickRefresh := time.Now()
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -326,14 +394,38 @@ func (s *Server) watch() {
 			}
 		case <-s.refreshes:
 			s.refresh()
+			lastTickRefresh = time.Now()
 		case <-ticker.C:
-			s.refresh()
+			s.mu.Lock()
+			active := len(s.clients) > 0 || time.Since(s.lastActivity) < 15*time.Second
+			s.mu.Unlock()
+			if active || time.Since(lastTickRefresh) >= 15*time.Second {
+				s.refresh()
+				lastTickRefresh = time.Now()
+			}
 		case <-timerC:
 			timer = nil
 			timerC = nil
 			s.refresh()
+			lastTickRefresh = time.Now()
 		}
 	}
+}
+
+func nodeEqual(a, b model.Node) bool {
+	return a.ID == b.ID &&
+		a.Parent == b.Parent &&
+		a.Role == b.Role &&
+		a.Name == b.Name &&
+		a.Value == b.Value &&
+		a.Shortcut == b.Shortcut &&
+		a.Bounds == b.Bounds &&
+		a.Window == b.Window &&
+		a.Z == b.Z &&
+		a.Depth == b.Depth &&
+		a.VisionFallback == b.VisionFallback &&
+		slices.Equal(a.States, b.States) &&
+		slices.Equal(a.Actions, b.Actions)
 }
 func (s *Server) refresh() {
 	s.refreshMu.Lock()
@@ -363,7 +455,7 @@ func (s *Server) publish(nodes []model.Node) {
 	}
 	d := diff{Type: "diff", Base: s.snapshot.Revision, Upsert: []model.Node{}, Remove: []string{}, Width: w, Height: h}
 	for _, n := range nodes {
-		if old, ok := s.nodes[n.ID]; !ok || !reflect.DeepEqual(old, n) {
+		if old, ok := s.nodes[n.ID]; !ok || !nodeEqual(old, n) {
 			d.Upsert = append(d.Upsert, n)
 		}
 	}
@@ -385,6 +477,11 @@ func (s *Server) publish(nodes []model.Node) {
 	s.nodes = next
 	s.snapshot = model.Snapshot{Type: "snapshot", Revision: d.Revision, Width: w, Height: h, Nodes: nodes, Control: s.control}
 	s.lastError = ""
+	s.lastActivity = time.Now().UTC()
+	if s.revCh != nil {
+		close(s.revCh)
+		s.revCh = make(chan struct{})
+	}
 	s.broadcastLocked(d)
 }
 func (s *Server) broadcastLocked(v any) {
@@ -459,12 +556,18 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 		return errors.New("invalid action payload")
 	}
 	switch a.Action {
-	case "click", "double_click", "right_click", "set_text", "press_key", "hold_key", "shortcut", "focus":
+	case "click", "double_click", "right_click", "move", "hover", "scroll", "drag", "set_text", "type_text", "press_key", "hold_key", "shortcut", "focus":
 	default:
 		return errors.New("unsupported action")
 	}
 	if a.Action == "hold_key" && (a.Key == "" || a.DurationMS < 100 || a.DurationMS > 2000) {
 		return errors.New("hold_key requires a key and duration_ms between 100 and 2000")
+	}
+	if a.Action == "scroll" && a.ScrollX == 0 && a.ScrollY == 0 {
+		return errors.New("scroll requires non-zero scroll_x or scroll_y")
+	}
+	if a.Action == "drag" && (a.ToX == nil || a.ToY == nil) {
+		return errors.New("drag requires to_x and to_y")
 	}
 	// A fresh scan makes an ID insufficient to act on a widget that was removed,
 	// hidden, moved or covered since the last browser update.
@@ -485,6 +588,12 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 	revision := s.snapshot.Revision
 	s.mu.Unlock()
 	if (a.ExpectRevision != nil && *a.ExpectRevision != revision) || (a.ExpectName != nil && (!exists || *a.ExpectName != n.Name)) {
+		s.mu.Lock()
+		s.actionsTotal++
+		s.actionsFailed++
+		s.staleCount++
+		s.recordEntryLocked(model.ReportEntry{Kind: "action", Action: a.Action, Node: a.Node, TargetName: activityTargetName(n), OK: false, Code: "stale_observation", Error: "stale observation"})
+		s.mu.Unlock()
 		return errStaleObservation
 	}
 	if a.Node != "" && !exists {
@@ -503,27 +612,71 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 	if a.X != nil && (*a.X < 0 || *a.Y < 0 || *a.X >= width || *a.Y >= height) {
 		return errors.New("coordinates outside framebuffer")
 	}
+	if a.ToX != nil && a.ToY != nil && (*a.ToX < 0 || *a.ToY < 0 || *a.ToX >= width || *a.ToY >= height) {
+		return errors.New("drag destination outside framebuffer")
+	}
 	if a.X != nil && exists && (*a.X < n.Bounds.X || *a.Y < n.Bounds.Y || *a.X >= n.Bounds.X+n.Bounds.Width || *a.Y >= n.Bounds.Y+n.Bounds.Height) {
 		return errors.New("coordinates outside semantic target")
 	}
-	if a.Node == "" && a.Action != "press_key" && a.Action != "hold_key" && a.Action != "shortcut" && a.X == nil {
+	if a.Node == "" && a.Action != "press_key" && a.Action != "hold_key" && a.Action != "shortcut" && a.Action != "type_text" && a.X == nil {
 		return errors.New("semantic target or coordinates required")
 	}
 	if a.ExpectFrame != "" {
 		if err := s.validateFrame(a.ExpectFrame, a.X, a.Y); err != nil {
+			if errors.Is(err, errStaleObservation) {
+				s.mu.Lock()
+				s.actionsTotal++
+				s.actionsFailed++
+				s.staleCount++
+				s.recordEntryLocked(model.ReportEntry{Kind: "action", Action: a.Action, Node: a.Node, OK: false, Code: "stale_observation", Error: "frame changed"})
+				s.mu.Unlock()
+			}
 			return err
 		}
 	}
 	if err := actionCtx.Err(); err != nil {
 		return err
 	}
+	started := time.Now()
 	err := s.engine.Act(actionCtx, a, n)
+	durMS := time.Since(started).Milliseconds()
 	safeErr := ""
 	if err != nil {
 		safeErr = "native action failed"
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	target := activityTargetName(n)
 	s.mu.Lock()
-	s.broadcastLocked(map[string]any{"type": "log", "time": time.Now().UTC().Format(time.RFC3339Nano), "action": a.Action, "node": a.Node, "target_name": activityTargetName(n), "ok": err == nil, "error": safeErr})
+	s.lastActivity = time.Now().UTC()
+	s.actionsTotal++
+	s.actionDurationMS += durMS
+	if err == nil {
+		s.actionsOK++
+	} else {
+		s.actionsFailed++
+	}
+	s.recordEntryLocked(model.ReportEntry{
+		Time:       nowStr,
+		Kind:       "action",
+		Action:     a.Action,
+		Node:       a.Node,
+		TargetName: target,
+		OK:         err == nil,
+		Error:      safeErr,
+		DurationMS: durMS,
+	})
+	sum := s.summaryLocked()
+	s.broadcastLocked(map[string]any{
+		"type":        "log",
+		"time":        nowStr,
+		"action":      a.Action,
+		"node":        a.Node,
+		"target_name": target,
+		"ok":          err == nil,
+		"error":       safeErr,
+		"duration_ms": durMS,
+		"summary":     sum,
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return errors.New(safeErr)
@@ -537,7 +690,7 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 
 func activityTargetName(n model.Node) string {
 	switch n.Role {
-	case "button", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "slider":
+	case "button", "checkbox", "switch", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "slider":
 	default:
 		return ""
 	}
@@ -580,11 +733,32 @@ func (s *Server) launchHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pid, err := s.launch(v.Argv)
+	appBase := filepath.Base(v.Argv[0])
+	s.mu.Lock()
+	s.lastActivity = time.Now().UTC()
+	if err == nil {
+		s.launchesTotal++
+	}
+	s.recordEntryLocked(model.ReportEntry{
+		Kind:   "launch",
+		Action: "launch",
+		Detail: appBase,
+		OK:     err == nil,
+		Error:  safeLaunchErr(err),
+	})
+	s.mu.Unlock()
 	if err != nil {
 		writeError(w, 400, "application launch failed")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "pid": pid})
+}
+
+func safeLaunchErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "application launch failed"
 }
 func (s *Server) stopHTTP(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, http.MethodPost) {

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/calinrus-dev/semadesk/internal/model"
 )
 
 type frameSampler interface {
@@ -146,5 +148,16 @@ func (s *Server) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	if input.Frames == 1 {
 		w.Header().Set("X-OpticDeck-Frame-Guard", frameGuard(area, sheet.Pix))
 	}
+	s.mu.Lock()
+	s.lastActivity = time.Now().UTC()
+	s.capturesTotal++
+	s.recordEntryLocked(model.ReportEntry{
+		Kind:       "capture",
+		Action:     "capture",
+		Detail:     fmt.Sprintf("%d frame(s) %dx%d", input.Frames, area.Dx(), area.Dy()),
+		OK:         true,
+		DurationMS: time.Since(start).Milliseconds(),
+	})
+	s.mu.Unlock()
 	_ = jpeg.Encode(w, sheet, &jpeg.Options{Quality: 80})
 }

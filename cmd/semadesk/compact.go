@@ -60,7 +60,7 @@ func compactRelevant(n model.Node) bool {
 		return false
 	}
 	switch n.Role {
-	case "button", "cell", "checkbox", "combobox", "link", "listbox", "menu", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "scrollbar", "slider", "spinbutton", "tab", "textbox", "treeitem":
+	case "button", "cell", "checkbox", "combobox", "link", "listbox", "menu", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "scrollbar", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem":
 		return true
 	}
 	return false

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/semadesk/internal/notify"
 )
 
 func (s *Server) pauseHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,8 +48,9 @@ func (s *Server) agentStatusHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Phase string `json:"phase"`
-		Label string `json:"label"`
+		Phase  string `json:"phase"`
+		Label  string `json:"label"`
+		Notify *bool  `json:"notify,omitempty"`
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -66,8 +68,35 @@ func (s *Server) agentStatusHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	status := &model.AgentStatus{Phase: body.Phase, Label: label, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.mu.Lock()
+	prevPhase := ""
+	if s.agentStatus != nil {
+		prevPhase = s.agentStatus.Phase
+	}
 	s.agentStatus = status
+	s.lastActivity = time.Now().UTC()
+	s.recordEntryLocked(model.ReportEntry{
+		Kind:   "phase",
+		Action: body.Phase,
+		Detail: label,
+		OK:     body.Phase != "error",
+	})
+	n := s.notifier
 	s.broadcastLocked(map[string]any{"type": "agent_status", "status": status})
 	s.mu.Unlock()
+
+	shouldCue := body.Phase == "done" || body.Phase == "waiting" || body.Phase == "error"
+	if body.Notify != nil {
+		shouldCue = *body.Notify
+	} else if body.Phase == prevPhase && label == "" {
+		shouldCue = false
+	}
+	if n != nil && shouldCue {
+		title := "OpticDeck · " + strings.ToUpper(body.Phase[:1]) + body.Phase[1:]
+		n.Dispatch(r.Context(), notify.Event{
+			Kind:  body.Phase,
+			Title: title,
+			Body:  label,
+		})
+	}
 	writeJSON(w, http.StatusOK, status)
 }

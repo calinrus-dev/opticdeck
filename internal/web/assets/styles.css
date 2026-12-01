@@ -68,7 +68,16 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #semantic-overlay .semantic-node[aria-disabled="true"] { pointer-events: none; }
 #desktop-notice { font-size: 11px; color: #8d9db2; margin: 11px 0 0; line-height: 1.5; }
 aside { border-left: 1px solid #273346; background: #111a27; padding: 19px 18px; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
-h1 { font-size: 15px; margin: 0 0 9px; }
+.aside-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+h1 { font-size: 15px; margin: 0; }
+.small-button { font-size: 11px; padding: 4px 9px; }
+.report-summary { margin: 0 0 8px; padding: 6px 8px; border: 1px solid #25364a; border-radius: 5px; background: #0f1926; color: #9fc3df; font-size: 11px; font-variant-numeric: tabular-nums; }
+.report-summary[hidden] { display: none; }
+.report-markdown { max-height: 55vh; overflow: auto; margin: 10px 0 0; padding: 10px; border: 1px solid #2a3b52; border-radius: 6px; background: #0b111b; color: #dce8f7; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+.link-button { display: inline-flex; align-items: center; text-decoration: none; font-size: 13px; border: 1px solid #40536d; border-radius: 7px; padding: 9px 12px; background: #22334b; color: #f4f7fc; }
+.link-button:hover { background: #304968; }
+#report-dialog { width: min(640px, calc(100% - 24px)); }
+.activity-duration { color: #87a0b8; font-size: 10px; margin-left: 6px; font-variant-numeric: tabular-nums; }
 h2 { font-size: 13px; margin: 0 0 10px; }
 .help { font-size: 11px; line-height: 1.6; color: #93a4ba; margin: 0 0 12px; }
 .activity-empty { margin: 3px 0 0; padding: 11px; border: 1px dashed #384a60; border-radius: 6px; color: #a7b7cc; font-size: 12px; }

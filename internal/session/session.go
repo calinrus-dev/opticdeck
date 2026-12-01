@@ -127,7 +127,7 @@ func Start(ctx context.Context, cfg Config, log io.Writer) (_ *Session, err erro
 		"-geometry", fmt.Sprintf("%dx%d", cfg.Width, cfg.Height), "-depth", "24", "-AlwaysShared",
 		"-SecurityTypes", "None", "-SendCutText=0", "-AcceptCutText=0",
 		"-rfbport", "-1", "-rfbunixpath", s.RFBSocket, "-rfbunixmode", "0600",
-		"-nolisten", "tcp", "-auth", auth, "-desktop", "SemaDesk")
+		"-nolisten", "tcp", "-auth", auth, "-desktop", "OpticDeck")
 	vc.Env, vc.Stdout, vc.Stderr = s.env, log, log
 	if _, err = s.start(vc, true); err != nil {
 		return nil, fmt.Errorf("start Xvnc: %w", err)
@@ -137,7 +137,12 @@ func Start(ctx context.Context, cfg Config, log io.Writer) (_ *Session, err erro
 	}); err != nil {
 		return nil, fmt.Errorf("Xvnc readiness: %w", err)
 	}
-	wc := exec.Command("openbox", "--sm-disable")
+	obConfig := filepath.Join(s.dir, "config", "openbox-rc.xml")
+	obArgs := []string{"--sm-disable"}
+	if writeErr := os.WriteFile(obConfig, []byte(minimalOpenboxRC), 0600); writeErr == nil {
+		obArgs = append(obArgs, "--config-file", obConfig)
+	}
+	wc := exec.Command("openbox", obArgs...)
 	wc.Env, wc.Stdout, wc.Stderr = s.env, log, log
 	if _, err = s.start(wc, true); err != nil {
 		return nil, fmt.Errorf("start openbox: %w", err)
@@ -168,7 +173,7 @@ func Start(ctx context.Context, cfg Config, log io.Writer) (_ *Session, err erro
 func (s *Session) waitFor(ctx context.Context, timeout time.Duration, ready func() bool) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(60 * time.Millisecond)
+	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		if ready() {
@@ -207,13 +212,11 @@ func (s *Session) Launch(argv []string) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// GUI applications such as zenity can print entered secrets on stdout.
 	// Their output must never become the supervisor's persistent action log.
+	// Leave AT_SPI_BUS_ADDRESS unset so GTK3, GTK4, Qt, and Chromium discover
+	// our private AT-SPI2 bus cleanly via DBUS_SESSION_BUS_ADDRESS and the X11
+	// AT_SPI_BUS root property (explicit AT_SPI_BUS_ADDRESS breaks registration
+	// on both Qt 6.4+ and GTK4).
 	cmd.Env, cmd.Stdout, cmd.Stderr = s.Env(), io.Discard, io.Discard
-	s.mu.Lock()
-	accessibilityAddress := s.accessBus
-	s.mu.Unlock()
-	if accessibilityAddress != "" {
-		cmd.Env = append(cmd.Env, "AT_SPI_BUS_ADDRESS="+accessibilityAddress, "ATSPI_BUS_ADDRESS="+accessibilityAddress)
-	}
 	return s.start(cmd, false)
 }
 
@@ -350,7 +353,7 @@ func isolatedEnv(base []string, dir, display, bus, auth string) []string {
 		"IBUS_ADDRESS": true, "FCITX_DBUS_ADDRESS": true,
 		"QT_IM_MODULE": true, "GTK_IM_MODULE": true, "XMODIFIERS": true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_STATE_HOME": true,
-		"NO_AT_BRIDGE": true, "GTK_A11Y": true, "GDK_BACKEND": true,
+		"NO_AT_BRIDGE": true, "GTK_A11Y": true, "GDK_BACKEND": true, "GSK_RENDERER": true,
 		"QT_QPA_PLATFORM": true, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": true,
 		"GDK_SCALE": true, "GDK_DPI_SCALE": true,
 		"QT_SCALE_FACTOR": true, "QT_AUTO_SCREEN_SCALE_FACTOR": true,
@@ -359,8 +362,11 @@ func isolatedEnv(base []string, dir, display, bus, auth string) []string {
 		"QT_DEVICE_PIXEL_RATIO": true, "QT_FONT_DPI": true,
 		"WINEPREFIX": true, "MOZ_ENABLE_WAYLAND": true, "SDL_VIDEODRIVER": true,
 		"NIXOS_OZONE_WL": true, "ELECTRON_OZONE_PLATFORM_HINT": true,
+		"QT_ACCESSIBILITY": true, "ACCESSIBILITY_ENABLED": true,
+		"PULSE_SERVER": true, "PULSE_COOKIE": true, "PIPEWIRE_REMOTE": true,
+		"PIPEWIRE_RUNTIME_DIR": true, "SDL_AUDIODRIVER": true,
 	}
-	env := make([]string, 0, len(base)+12)
+	env := make([]string, 0, len(base)+18)
 	for _, e := range base {
 		key, _, _ := strings.Cut(e, "=")
 		if !remove[key] {
@@ -381,10 +387,44 @@ func isolatedEnv(base []string, dir, display, bus, auth string) []string {
 		// AT-SPI's dbus-broker activation requires a systemd user manager.
 		// The private session bus has none, so use dbus-daemon for both buses.
 		"ATSPI_DBUS_IMPLEMENTATION=dbus-daemon",
-		"NO_AT_BRIDGE=0", "GTK_A11Y=always", "GDK_BACKEND=x11",
-		"QT_QPA_PLATFORM=xcb", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1",
-		"MOZ_ENABLE_WAYLAND=0", "SDL_VIDEODRIVER=x11", "ELECTRON_OZONE_PLATFORM_HINT=x11")
+		// GTK_A11Y=atspi works on both GTK3 and GTK4 (GTK4 rejects "always").
+		// GSK_RENDERER=cairo avoids slow software Vulkan/GL stalls inside Xvnc.
+		"NO_AT_BRIDGE=0", "GTK_A11Y=atspi", "GDK_BACKEND=x11", "GSK_RENDERER=cairo",
+		"QT_QPA_PLATFORM=xcb", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1", "QT_ACCESSIBILITY=1",
+		"ACCESSIBILITY_ENABLED=1",
+		"MOZ_ENABLE_WAYLAND=0", "SDL_VIDEODRIVER=x11", "SDL_AUDIODRIVER=dummy",
+		"ELECTRON_OZONE_PLATFORM_HINT=x11")
 }
+
+// minimalOpenboxRC configures Openbox inside the virtual desktop for predictable
+// window focus, smart placement, and zero animation overhead.
+const minimalOpenboxRC = `<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <resistance><strength>0</strength><screen_edge_strength>0</screen_edge_strength></resistance>
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+    <focusLast>yes</focusLast>
+    <underMouse>no</underMouse>
+    <focusDelay>0</focusDelay>
+    <raiseOnFocus>no</raiseOnFocus>
+  </focus>
+  <placement>
+    <policy>Smart</policy>
+    <center>yes</center>
+  </placement>
+  <desktops>
+    <number>1</number>
+    <firstdesk>1</firstdesk>
+    <popupTime>0</popupTime>
+  </desktops>
+  <resize>
+    <drawContents>yes</drawContents>
+    <popupShow>Never</popupShow>
+  </resize>
+  <applications/>
+</openbox_config>
+`
 
 // Xauthority records use big-endian lengths regardless of the X11 byte order.
 func writeAuthority(path, display string, cookie []byte) error {

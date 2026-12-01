@@ -42,26 +42,58 @@ func (d *Desktop) FrameInto(output *image.RGBA, tile, area image.Rectangle) erro
 	if err != nil {
 		return err
 	}
-	if len(frame.Data) < area.Dx()*area.Dy()*4 {
+	areaW, areaH := area.Dx(), area.Dy()
+	if len(frame.Data) < areaW*areaH*4 {
 		return errors.New("short X11 image reply")
 	}
-	order := binary.ByteOrder(binary.LittleEndian)
-	if setup.ImageByteOrder == xproto.ImageOrderMSBFirst {
-		order = binary.BigEndian
+	tileW, tileH := tile.Dx(), tile.Dy()
+	if tileW <= 0 || tileH <= 0 {
+		return nil
+	}
+	// Precompute source offsets outside the inner loop to avoid per-pixel divisions.
+	srcX := make([]int, tileW)
+	for x := 0; x < tileW; x++ {
+		srcX[x] = (x * areaW / tileW) * 4
 	}
 	r, g, b := visual.RedMask, visual.GreenMask, visual.BlueMask
 	rs, gs, bs := bits.TrailingZeros32(r), bits.TrailingZeros32(g), bits.TrailingZeros32(b)
-	for y := 0; y < tile.Dy(); y++ {
-		sourceY := y * area.Dy() / tile.Dy()
-		for x := 0; x < tile.Dx(); x++ {
-			sourceX := x * area.Dx() / tile.Dx()
-			at := 4 * (sourceY*area.Dx() + sourceX)
-			pixel := order.Uint32(frame.Data[at : at+4])
-			dest := output.PixOffset(tile.Min.X+x, tile.Min.Y+y)
-			output.Pix[dest] = byte(((pixel & r) >> rs) * 255 / (r >> rs))
-			output.Pix[dest+1] = byte(((pixel & g) >> gs) * 255 / (g >> gs))
-			output.Pix[dest+2] = byte(((pixel & b) >> bs) * 255 / (b >> bs))
+	rm, gm, bm := r>>rs, g>>gs, b>>bs
+	msb := setup.ImageByteOrder == xproto.ImageOrderMSBFirst
+	data := frame.Data
+
+	// Fast path for standard 8-bit-per-channel truecolor (24/32-bit Xvnc).
+	if !msb && rm == 0xff && gm == 0xff && bm == 0xff && rs%8 == 0 && gs%8 == 0 && bs%8 == 0 {
+		rOff, gOff, bOff := rs/8, gs/8, bs/8
+		for y := 0; y < tileH; y++ {
+			rowBase := (y * areaH / tileH) * areaW * 4
+			dest := output.PixOffset(tile.Min.X, tile.Min.Y+y)
+			for x := 0; x < tileW; x++ {
+				at := rowBase + srcX[x]
+				output.Pix[dest] = data[at+rOff]
+				output.Pix[dest+1] = data[at+gOff]
+				output.Pix[dest+2] = data[at+bOff]
+				output.Pix[dest+3] = 255
+				dest += 4
+			}
+		}
+		return nil
+	}
+
+	order := binary.ByteOrder(binary.LittleEndian)
+	if msb {
+		order = binary.BigEndian
+	}
+	for y := 0; y < tileH; y++ {
+		rowBase := (y * areaH / tileH) * areaW * 4
+		dest := output.PixOffset(tile.Min.X, tile.Min.Y+y)
+		for x := 0; x < tileW; x++ {
+			at := rowBase + srcX[x]
+			pixel := order.Uint32(data[at : at+4])
+			output.Pix[dest] = byte(((pixel & r) >> rs) * 255 / rm)
+			output.Pix[dest+1] = byte(((pixel & g) >> gs) * 255 / gm)
+			output.Pix[dest+2] = byte(((pixel & b) >> bs) * 255 / bm)
 			output.Pix[dest+3] = 255
+			dest += 4
 		}
 	}
 	return nil

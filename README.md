@@ -2,51 +2,69 @@
 
 [![CI](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml)
 
-Virtual Linux desktop for AI agents. Native app controls (AT-SPI2) are exposed
-as HTML/ARIA over a live noVNC view, a CLI and a local MCP server. Agents find
-a button by name instead of guessing pixels; regions without accessibility data
-are flagged for visual inspection.
+Isolated background Linux desktop for AI agents. Native app controls (AT-SPI2)
+are exposed as HTML/ARIA over a live noVNC view, a CLI, and a self-contained
+local MCP server. Agents click controls by role and name instead of guessing
+pixels; opaque regions are flagged for visual inspection.
 
-Each session has its own X11 display, D-Bus bus and window manager. It keeps
-running when the browser closes, and its input never reaches your real desktop.
+Each session runs its own X11 display, D-Bus session bus, and Openbox window
+manager completely off-screen. Work stays in the background without opening
+windows, stealing focus, or leaking app audio over games or video playback.
 
 ![OpticDeck viewer: chess board, agent status and desktop controls](docs/images/board-lab.jpg)
 
-## Install and run
+## Install and setup
 
-Build: Go 1.25+, Make. Runtime: TigerVNC with Unix socket support
-(`-rfbunixpath`, `-rfbunixmode`, `-rfbport -1`), Openbox, D-Bus, AT-SPI2,
-`xdg-utils`. The installer handles Debian/Ubuntu, Arch and Fedora.
+Build on Linux with Go 1.25+ and Make. Runtime requires TigerVNC with Unix
+socket support (`-rfbunixpath`, `-rfbunixmode`, `-rfbport -1`), Openbox,
+D-Bus, AT-SPI2, and `xdg-utils`.
 
 ```sh
 git clone https://github.com/calinrus-dev/opticdeck.git
 cd opticdeck
 ./scripts/install-deps.sh
-make install          # CLI in ~/.local/bin + desktop launcher
+make install                # CLI in ~/.local/bin + desktop launcher
+opticdeck setup             # register MCP + skill in Antigravity, Claude Code, Codex, Cursor, OpenCode
+opticdeck kwin install-rules  # optional (KDE Plasma): prevent viewer focus stealing, assign to Dev desktop
 ```
 
 ```sh
-opticdeck open        # start or reuse the default session and open the viewer
-opticdeck start       # or: start and print the URL
-opticdeck launch -- zenity --entry --title 'OpticDeck demo' --text 'Your name'
+opticdeck start             # start background session (no browser window opened)
+opticdeck launch -- zenity --entry --title 'Demo' --text 'Your name'
+opticdeck wait --match 'OK'
 opticdeck tree --compact
 opticdeck act --node NODE_ID --action click --expect-name 'OK'
+opticdeck report --markdown
 opticdeck stop
 ```
 
-The session URL contains a token. Keep it out of screenshots and logs.
+The session URL returned by `start` / `url` contains a token. Keep it out of
+screenshots and shared logs.
 
 ## Features
 
-- **Semantic tree** for GTK, Qt Widgets and Electron, with incremental updates.
-- **Actions** via AT-SPI2 or X11 input: click, set_text, shortcut, hold_key, …
-- **Stale-observation guards**: name, revision and pixel-frame checks before
-  dispatch.
-- **Timed captures**: up to nine frames per image for motion.
-- **MCP** (`opticdeck mcp`): `status`, `observe`, `act`, `capture`,
-  `update_progress`.
-- **Human override**: observer mode, pause, take control, stop.
-- **Host view** of your real Wayland/X11 desktop (pixels only).
+- **Toolkit coverage**: GTK3, GTK4 (Cairo renderer + window-relative bounds),
+  Qt Widgets, and Electron, with incremental DOM diffs.
+- **Full computer-use actions**: `click`, `double_click`, `right_click`,
+  `move`/`hover`, `drag`, `scroll`, `set_text`, `type_text`, `press_key`,
+  `hold_key`, `shortcut`, `focus`.
+- **Stale-observation guards**: `expect_name`, `expect_revision`, and
+  pixel-level `expect_frame` before dispatch.
+- **Server-side wait & window control**: `wait` for controls/windows/revisions;
+  list, focus, maximize, minimize, move, resize, or close virtual windows.
+- **Self-contained MCP (12 tools)**: `session_start`, `session_stop`, `status`,
+  `launch`, `windows`, `observe`, `wait`, `act`, `capture`, `update_progress`,
+  `notify`, `report`.
+- **Session reports**: sanitized action/phase timeline, latency stats, JSON
+  and Markdown export via CLI, MCP, or viewer modal.
+- **Subtle sound cues & DND-aware notifications**: gentle audio chimes on
+  `done`, `waiting`, and `error` (PipeWire/PulseAudio or synthesized PCM WAV
+  fallback + Web Audio in the viewer); visual popups auto-suppress when KDE
+  Plasma / `org.freedesktop.Notifications` reports Do Not Disturb or
+  full-screen playback/gaming.
+- **KDE/KWin integration**: `opticdeck kwin status|install-rules|uninstall-rules`
+  plus automatic Wayland monitor scale detection in `host-view`.
+- **Human override**: observer mode, pause, manual takeover, stop.
 
 Full reference: [docs/USAGE.md](docs/USAGE.md).
 Toolkit coverage and timings: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
@@ -54,21 +72,23 @@ Toolkit coverage and timings: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 ## Architecture
 
 A Go daemon embeds the browser UI. AT-SPI2 supplies accessibility data; X11
-supplies geometry, stacking, input and clipboard. The browser receives a
-snapshot plus incremental updates; one scale transform keeps the overlay
-aligned with the noVNC canvas. [ADR 0001](docs/adr/0001-architecture.md).
+supplies geometry, stacking, input, window management, and clipboard. Virtual
+applications run with isolated `HOME`, `XDG_*`, and muted audio (`SDL_AUDIODRIVER=dummy`,
+host PipeWire/Pulse env stripped). The browser receives a snapshot (including
+recent session history) plus incremental updates. [ADR 0001](docs/adr/0001-architecture.md).
 
-Custom widgets, Wine apps, games and canvas UIs may only expose a visual
+Custom widgets, Wine apps, games, and canvas UIs expose a visual fallback
 region plus X11 input. Runs under Wayland or X11 hosts.
 [Validation](docs/VALIDATION.md) · [Windows UI Automation companion (experimental)](docs/WINDOWS.md).
 
 ## Security
 
 - HTTP/WebSocket bound to `127.0.0.1`, random token required by default.
-- RFB over a private Unix socket; TCP disabled.
-- Observer mode and takeover enforced server-side.
+- RFB over a private `0600` Unix socket; TCP disabled.
+- Observer mode and takeover enforced server-side; typed text, keys, and
+  clipboard stay out of logs and session reports.
 - `--no-token` is for trusted dev environments only.
-- Apps keep the Linux user's file, process and network permissions.
+- Apps keep the Linux user's file, process, and network permissions.
 
 See [SECURITY.md](SECURITY.md).
 

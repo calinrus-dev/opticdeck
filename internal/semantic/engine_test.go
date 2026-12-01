@@ -133,6 +133,24 @@ func TestStatesCross32BitBoundaryAndDoNotConfusePressedWithSelected(t *testing.T
 	if stateHas(nil, 42) {
 		t.Fatal("empty states set")
 	}
+	// GTK4 active widget sets SENSITIVE (24) without ENABLED (8).
+	gtk4Active := stateNames([]uint32{1 << 24 | 1 << 25 | 1 << 30})
+	for _, n := range gtk4Active {
+		if n == "disabled" {
+			t.Fatalf("GTK4 sensitive widget marked disabled: %v", gtk4Active)
+		}
+	}
+	// Disabled widget has neither ENABLED (8) nor SENSITIVE (24).
+	disabled := stateNames([]uint32{1 << 25 | 1 << 30})
+	foundDisabled := false
+	for _, n := range disabled {
+		if n == "disabled" {
+			foundDisabled = true
+		}
+	}
+	if !foundDisabled {
+		t.Fatalf("widget without enabled/sensitive not marked disabled: %v", disabled)
+	}
 }
 
 func TestReferenceIDsAreStableAndUnambiguous(t *testing.T) {
@@ -173,6 +191,23 @@ func TestUTF8BoundsAndProtectedRole(t *testing.T) {
 	}
 	if got := normalizeRole("button", nil); got != "button" {
 		t.Fatalf("GTK button role %s", got)
+	}
+	if got := normalizeRole("text box", nil); got != "textbox" {
+		t.Fatalf("GTK4 text box role %s", got)
+	}
+	if got := normalizeRole("switch", nil); got != "switch" {
+		t.Fatalf("GTK4 switch role %s", got)
+	}
+}
+
+func TestGTK4WindowFallbackMatchesByPIDAndDimensions(t *testing.T) {
+	windows := []desktop.Window{
+		{ID: 10, PID: 100, Name: "Other", Z: 0, Bounds: model.Rect{X: 0, Y: 0, Width: 800, Height: 600}},
+		{ID: 20, PID: 200, Name: "Zenity Dialog", Z: 1, Bounds: model.Rect{X: 485, Y: 269, Width: 310, Height: 262}},
+	}
+	w, ok := matchWindowFallback(200, "Zenity Dialog", 310, 262, windows)
+	if !ok || w.ID != 20 {
+		t.Fatalf("expected GTK4 fallback match for window 20, got %+v ok=%v", w, ok)
 	}
 }
 

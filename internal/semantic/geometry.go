@@ -158,3 +158,45 @@ func windowFor(bounds model.Rect, role, parentRole string, pid, inherited uint32
 	}
 	return matchWindow(bounds, pid, windows)
 }
+
+// matchWindowFallback matches toolkits (notably GTK4 on X11) whose
+// GetExtents(ATSPI_COORD_TYPE_SCREEN) reports (0, 0, w, h) instead of global
+// screen coordinates. It matches by PID, title, and size similarity.
+func matchWindowFallback(pid uint32, name string, width, height int, windows []desktop.Window) (desktop.Window, bool) {
+	if width <= 0 || height <= 0 {
+		return desktop.Window{}, false
+	}
+	var best desktop.Window
+	bestScore := -1
+	for _, w := range windows {
+		if pid != 0 && w.PID != 0 && w.PID != pid {
+			continue
+		}
+		if pid == 0 && (name == "" || w.Name != name) {
+			continue
+		}
+		dw := w.Bounds.Width - width
+		if dw < 0 {
+			dw = -dw
+		}
+		dh := w.Bounds.Height - height
+		if dh < 0 {
+			dh = -dh
+		}
+		// Allow modest CSD shadow/border variance.
+		if dw > 96 || dh > 96 {
+			continue
+		}
+		score := 1000 - (dw + dh)
+		if pid != 0 && w.PID == pid {
+			score += 500
+		}
+		if name != "" && w.Name == name {
+			score += 400
+		}
+		if score > bestScore || (score == bestScore && w.Z > best.Z) {
+			best, bestScore = w, score
+		}
+	}
+	return best, bestScore >= 0
+}

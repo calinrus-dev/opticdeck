@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/calinrus-dev/semadesk/internal/host"
+	"github.com/calinrus-dev/semadesk/internal/kwin"
 	"github.com/calinrus-dev/semadesk/internal/server"
 	"github.com/godbus/dbus/v5"
 )
@@ -31,7 +32,7 @@ func hostView(args []string) error {
 	flags := flag.NewFlagSet("host-view", flag.ContinueOnError)
 	x11 := flags.Bool("x11", false, "share the current native X11 display instead of a Wayland monitor")
 	allowInput := flags.Bool("allow-input", false, "permit one browser to send keyboard and pointer input")
-	monitorScale := flags.Float64("monitor-scale", 1, "Wayland monitor scale for pointer input (1 to 8, e.g. 1.5 for 150%)")
+	monitorScale := flags.Float64("monitor-scale", 0, "Wayland monitor scale for pointer input (0 = auto-detect KDE/KWin, or 1..8)")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: opticdeck host-view [--x11] [--allow-input] [--monitor-scale SCALE]\n\nView the current Linux desktop in a local browser. Wayland shares one monitor.\nWith --x11, TigerVNC shares the current X11 display and asks before each connection.\nPress Ctrl+C to stop.")
 		flags.PrintDefaults()
@@ -45,10 +46,11 @@ func hostView(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("host-view takes no positional arguments")
 	}
-	if math.IsNaN(*monitorScale) || *monitorScale < 1 || *monitorScale > 8 {
-		return errors.New("monitor scale must be between 1 and 8")
+	scale := *monitorScale
+	if math.IsNaN(scale) || (scale != 0 && (scale < 1 || scale > 8)) {
+		return errors.New("monitor scale must be 0 (auto) or between 1 and 8")
 	}
-	if *x11 && *monitorScale != 1 {
+	if *x11 && scale != 0 && scale != 1 {
 		return errors.New("--monitor-scale applies only to Wayland")
 	}
 	if os.Geteuid() == 0 {
@@ -64,9 +66,16 @@ func hostView(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	if !*x11 {
+	autoScaled := false
+	if *x11 {
+		scale = 1
+	} else {
 		if err = checkHostPortal(ctx); err != nil {
 			return err
+		}
+		if scale == 0 {
+			scale = kwin.DetectMonitorScale(ctx, kwin.CurrentHostEnv())
+			autoScaled = scale > 1
 		}
 	}
 	dir, err := os.MkdirTemp("", "opticdeck-host-")
@@ -95,7 +104,7 @@ func hostView(args []string) error {
 		}
 		inputToken = hex.EncodeToString(secret[:])
 	}
-	viewer, err := server.NewHostViewer(server.Config{Address: listener.Addr().String(), Token: token, RFBSocket: socket}, host.Files, inputToken, *monitorScale)
+	viewer, err := server.NewHostViewer(server.Config{Address: listener.Addr().String(), Token: token, RFBSocket: socket}, host.Files, inputToken, scale)
 	if err != nil {
 		return err
 	}
@@ -154,7 +163,11 @@ func hostView(args []string) error {
 	if len(fragment) != 0 {
 		link += "#" + fragment.Encode()
 	}
-	fmt.Printf("OpticDeck host view\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", link)
+	if autoScaled {
+		fmt.Printf("OpticDeck host view (auto-detected KWin monitor scale: %g)\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", scale, link)
+	} else {
+		fmt.Printf("OpticDeck host view\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", link)
+	}
 	select {
 	case <-ctx.Done():
 		return nil

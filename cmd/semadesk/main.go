@@ -24,13 +24,15 @@ import (
 	"time"
 
 	"github.com/calinrus-dev/semadesk/internal/desktop"
+	"github.com/calinrus-dev/semadesk/internal/kwin"
 	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/semadesk/internal/notify"
 	"github.com/calinrus-dev/semadesk/internal/semantic"
 	"github.com/calinrus-dev/semadesk/internal/server"
 	"github.com/calinrus-dev/semadesk/internal/session"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 type state struct {
 	PID        int       `json:"pid"`
@@ -45,6 +47,9 @@ type startOptions struct {
 	dir                 string
 	width, height, port int
 	noToken             bool
+	noSound             bool
+	noNotify            bool
+	soundInFullscreen   bool
 }
 
 func defaultDir() string {
@@ -93,13 +98,19 @@ func secureFile(path string, flags int) (*os.File, error) {
 }
 
 func options(args []string) (startOptions, error) {
-	o := startOptions{}
+	o := startOptions{
+		noSound:  strings.EqualFold(os.Getenv("OPTICDECK_SOUND"), "off") || os.Getenv("OPTICDECK_SOUND") == "0",
+		noNotify: strings.EqualFold(os.Getenv("OPTICDECK_NOTIFY"), "off") || os.Getenv("OPTICDECK_NOTIFY") == "0",
+	}
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.StringVar(&o.dir, "state-dir", defaultDir(), "private state directory")
 	fs.IntVar(&o.width, "width", 1280, "framebuffer width")
 	fs.IntVar(&o.height, "height", 800, "framebuffer height")
 	fs.IntVar(&o.port, "port", 0, "loopback HTTP port; 0 selects a free port")
 	fs.BoolVar(&o.noToken, "no-token", false, "disable web authentication explicitly")
+	fs.BoolVar(&o.noSound, "no-sound", o.noSound, "disable host audio cues on done/waiting/error")
+	fs.BoolVar(&o.noNotify, "no-notify", o.noNotify, "disable host desktop notifications")
+	fs.BoolVar(&o.soundInFullscreen, "sound-in-fullscreen", false, "allow subtle audio cues even when host desktop is in fullscreen/DND")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -154,7 +165,7 @@ func validateURL(raw string) error {
 	return nil
 }
 
-var localHTTP = &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{
+var localHTTP = &http.Client{Timeout: 40 * time.Second, Transport: &http.Transport{
 	Proxy: nil, MaxIdleConns: 4, MaxIdleConnsPerHost: 4, IdleConnTimeout: 20 * time.Second,
 }, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 
@@ -229,6 +240,15 @@ func start(args []string, stdout io.Writer) error {
 	childArgs := []string{"_serve", "--state-dir", o.dir, "--width", strconv.Itoa(o.width), "--height", strconv.Itoa(o.height), "--port", strconv.Itoa(o.port)}
 	if o.noToken {
 		childArgs = append(childArgs, "--no-token")
+	}
+	if o.noSound {
+		childArgs = append(childArgs, "--no-sound")
+	}
+	if o.noNotify {
+		childArgs = append(childArgs, "--no-notify")
+	}
+	if o.soundInFullscreen {
+		childArgs = append(childArgs, "--sound-in-fullscreen")
 	}
 	cmd := exec.Command(exe, childArgs...)
 	cmd.ExtraFiles = []*os.File{w}
@@ -389,6 +409,10 @@ func serve(args []string) (retErr error) {
 	if err = writeJSON(w, map[string]string{"runtime_dir": s.RuntimeDir()}); err != nil {
 		return err
 	}
+	// Snapshot the host desktop environment before switching this supervisor's
+	// process environment to the isolated virtual display. Used exclusively for
+	// subtle host audio cues, DND checks, and non-intrusive notifications.
+	hostEnv := kwin.CurrentHostEnv()
 	// xgb reads XAUTHORITY from the environment. Only the supervisor is changed.
 	for _, env := range s.Env() {
 		if k, v, ok := strings.Cut(env, "="); ok {
@@ -427,6 +451,12 @@ func serve(args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
+	srv.SetNotifier(notify.New(hostEnv, model.Preferences{
+		SoundEnabled:      !o.noSound,
+		NotifyEnabled:     !o.noNotify,
+		DNDFullscreen:     true,
+		SoundInFullscreen: o.soundInFullscreen,
+	}))
 	defer func() {
 		c, cc := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cc()
@@ -482,15 +512,53 @@ func clientCommand(command string, args []string) error {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	dir := fs.String("state-dir", defaultDir(), "private state directory")
 	a := model.Action{}
-	var x, y int
+	var x, y, toX, toY int
+	x, y, toX, toY = -1, -1, -1, -1
 	phase, label := "", ""
 	toolkit := "auto"
+	markdown := false
+	reportLimit := 100
+	notifyKind, notifyTitle, notifyBody := "info", "", ""
+	notifySound, notifyNoSound, notifyNoPopup := false, false, false
+	waitMatch, waitGone, waitWindow := "", "", ""
+	var waitMinRev uint64
+	waitTimeoutMS := 5000
+	var winID uint64
+	winAction := "focus"
+	winW, winH := -1, -1
 	if command == "launch" {
 		fs.StringVar(&toolkit, "toolkit", "auto", "launch preset: auto, qt, electron")
 	}
 	if command == "agent-status" {
 		fs.StringVar(&phase, "phase", "idle", "idle, working, waiting, done, or error")
 		fs.StringVar(&label, "label", "", "short activity description shown in the viewer")
+	}
+	if command == "report" {
+		fs.BoolVar(&markdown, "markdown", false, "output session report as Markdown")
+		fs.IntVar(&reportLimit, "limit", 100, "maximum timeline entries (1-500)")
+	}
+	if command == "notify" {
+		fs.StringVar(&notifyKind, "kind", "info", "done, waiting, attention, error, info, or paused")
+		fs.StringVar(&notifyTitle, "title", "", "short notification title")
+		fs.StringVar(&notifyBody, "body", "", "optional single-line detail")
+		fs.BoolVar(&notifySound, "sound", false, "force audio cue")
+		fs.BoolVar(&notifyNoSound, "no-sound", false, "suppress audio cue")
+		fs.BoolVar(&notifyNoPopup, "no-popup", false, "suppress desktop popup")
+	}
+	if command == "wait" {
+		fs.StringVar(&waitMatch, "match", "", "wait until a control matches this name or role")
+		fs.StringVar(&waitGone, "gone", "", "wait until no control matches this name or role")
+		fs.StringVar(&waitWindow, "window", "", "wait until a window title contains this text")
+		fs.Uint64Var(&waitMinRev, "min-revision", 0, "wait until semantic revision reaches at least N")
+		fs.IntVar(&waitTimeoutMS, "timeout-ms", 5000, "maximum wait in milliseconds (50-30000)")
+	}
+	if command == "window" {
+		fs.Uint64Var(&winID, "id", 0, "virtual window ID (from opticdeck windows)")
+		fs.StringVar(&winAction, "action", "focus", "focus, close, maximize, minimize, restore, move, resize, or move_resize")
+		fs.IntVar(&x, "x", -1, "window X coordinate")
+		fs.IntVar(&y, "y", -1, "window Y coordinate")
+		fs.IntVar(&winW, "width", -1, "window width")
+		fs.IntVar(&winH, "height", -1, "window height")
 	}
 	compact := false
 	fresh := false
@@ -519,6 +587,11 @@ func clientCommand(command string, args []string) error {
 		})
 		fs.IntVar(&x, "x", -1, "native framebuffer x")
 		fs.IntVar(&y, "y", -1, "native framebuffer y")
+		fs.IntVar(&toX, "to-x", -1, "drag destination x")
+		fs.IntVar(&toY, "to-y", -1, "drag destination y")
+		fs.IntVar(&a.ScrollX, "scroll-x", 0, "horizontal scroll steps (-20..20)")
+		fs.IntVar(&a.ScrollY, "scroll-y", 0, "vertical scroll steps (-20..20)")
+		fs.IntVar(&a.Steps, "steps", 0, "drag interpolation steps (1..60)")
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -551,6 +624,66 @@ func clientCommand(command string, args []string) error {
 		path, payload = "/api/agent-status", map[string]string{"phase": phase, "label": label}
 	case "status":
 		path = "/api/status"
+	case "windows":
+		path = "/api/windows"
+	case "window":
+		if winID == 0 {
+			return errors.New("window requires --id WINDOW_ID")
+		}
+		wc := model.WindowCommand{Window: uint32(winID), Action: winAction}
+		if x >= 0 {
+			wc.X = &x
+		}
+		if y >= 0 {
+			wc.Y = &y
+		}
+		if winW >= 0 {
+			wc.Width = &winW
+		}
+		if winH >= 0 {
+			wc.Height = &winH
+		}
+		path, payload = "/api/window", wc
+	case "wait":
+		path, payload = "/api/wait", map[string]any{
+			"match":        waitMatch,
+			"gone":         waitGone,
+			"window":       waitWindow,
+			"min_revision": waitMinRev,
+			"timeout_ms":   waitTimeoutMS,
+		}
+	case "notify":
+		body := map[string]any{"kind": notifyKind, "title": notifyTitle, "body": notifyBody}
+		if notifySound {
+			t := true
+			body["sound"] = &t
+		} else if notifyNoSound {
+			f := false
+			body["sound"] = &f
+		}
+		if notifyNoPopup {
+			f := false
+			body["popup"] = &f
+		}
+		path, payload = "/api/notify", body
+	case "report":
+		if markdown {
+			res, err := localRequest(context.Background(), s, fmt.Sprintf("/api/report?format=md&limit=%d", reportLimit), nil)
+			if err != nil {
+				return err
+			}
+			defer res.Body.Close()
+			b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+			if err != nil {
+				return err
+			}
+			if res.StatusCode >= 300 {
+				return fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(b)))
+			}
+			_, err = os.Stdout.Write(b)
+			return err
+		}
+		path = fmt.Sprintf("/api/report?limit=%d", reportLimit)
 	case "tree":
 		path = "/api/tree"
 		if fresh {
@@ -576,6 +709,13 @@ func clientCommand(command string, args []string) error {
 			}
 			a.X = &x
 			a.Y = &y
+		}
+		if toX >= 0 || toY >= 0 {
+			if toX < 0 || toY < 0 {
+				return errors.New("provide both --to-x and --to-y")
+			}
+			a.ToX = &toX
+			a.ToY = &toY
 		}
 		path = "/api/act"
 		payload = a
@@ -613,7 +753,7 @@ func clientCommand(command string, args []string) error {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: opticdeck open|url|start|stop|pause|resume|status|agent-status|launch|tree|act|host-view|hotkeys|mcp|rustdesk|version")
+		return errors.New("usage: opticdeck open|url|start|stop|pause|resume|status|agent-status|launch|windows|window|tree|wait|act|report|notify|kwin|setup|host-view|hotkeys|mcp|rustdesk|version")
 	}
 	switch os.Args[1] {
 	case "start":
@@ -624,6 +764,10 @@ func run() error {
 		return hostView(os.Args[2:])
 	case "hotkeys":
 		return hotkeys(os.Args[2:])
+	case "kwin":
+		return kwinCommand(os.Args[2:])
+	case "setup":
+		return setupCommand(os.Args[2:])
 	case "mcp":
 		return serveMCP(os.Args[2:])
 	case "rustdesk":
@@ -635,21 +779,29 @@ func run() error {
 			return errors.New("missing process group")
 		}
 		return guardian(os.Args[2])
-	case "url", "stop", "pause", "resume", "status", "agent-status", "launch", "tree", "act":
+	case "url", "stop", "pause", "resume", "status", "agent-status", "launch", "windows", "window", "tree", "wait", "act", "report", "notify":
 		return clientCommand(os.Args[1], os.Args[2:])
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
 	case "help", "--help", "-h":
-		fmt.Println(`opticdeck open|url [--state-dir DIR]
-opticdeck start [--width 1280 --height 800 --port 0 --state-dir DIR --no-token]
-opticdeck status|pause|resume|stop [--state-dir DIR]
+		fmt.Println(`opticdeck open [--background] [--state-dir DIR]
+opticdeck url|status|pause|resume|stop [--state-dir DIR]
+opticdeck start [--width 1280 --height 800 --port 0 --state-dir DIR --no-token --no-sound --no-notify]
 opticdeck agent-status [--state-dir DIR] [--phase PHASE --label TEXT]
-opticdeck tree [--state-dir DIR] [--fresh] [--compact [--match TEXT --limit N]]
 opticdeck launch [--state-dir DIR] [--toolkit auto|qt|electron] -- executable [arguments]
-opticdeck act [--state-dir DIR] --action ACTION [--node ID --text TEXT --key KEY --duration-ms MS --x N --y N]
+opticdeck windows [--state-dir DIR]
+opticdeck window [--state-dir DIR] --id ID --action focus|close|maximize|minimize|restore|move|resize [--x N --y N --width N --height N]
+opticdeck tree [--state-dir DIR] [--fresh] [--compact [--match TEXT --limit N]]
+opticdeck wait [--state-dir DIR] [--match TEXT] [--gone TEXT] [--window TEXT] [--min-revision N] [--timeout-ms 5000]
+opticdeck act [--state-dir DIR] --action ACTION [--node ID --text TEXT --key KEY --duration-ms MS]
+             [--x N --y N --to-x N --to-y N --scroll-x N --scroll-y N --steps N]
              [--expect-name NAME] [--expect-revision N] [--expect-frame GUARD]
-opticdeck host-view [--x11] [--allow-input] [--monitor-scale SCALE]
+opticdeck report [--state-dir DIR] [--markdown] [--limit 100]
+opticdeck notify [--state-dir DIR] --kind done|waiting|error|info --title TEXT [--body TEXT] [--sound|--no-sound] [--no-popup]
+opticdeck kwin status|install-rules|uninstall-rules
+opticdeck setup [--list] [--client all|antigravity|claude|codex|cursor|opencode] [--print-config] [--dry-run] [--kwin-rules]
+opticdeck host-view [--x11] [--allow-input] [--monitor-scale 0|SCALE]
 opticdeck hotkeys|mcp|rustdesk [--state-dir DIR]`)
 		return nil
 	default:

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 func openViewer(args []string) error {
 	fs := flag.NewFlagSet("open", flag.ContinueOnError)
 	dir := fs.String("state-dir", defaultDir(), "private state directory")
+	background := fs.Bool("background", false, "avoid stealing window focus when launching the viewer (uses kstart if available)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -35,7 +37,18 @@ func openViewer(args []string) error {
 			return err
 		}
 	}
-	cmd := exec.Command(opener, s.viewerURL())
+	viewer := s.viewerURL()
+	if *background {
+		if kstart, kerr := exec.LookPath("kstart"); kerr == nil {
+			cmd := exec.Command(kstart, "--iconify", "--", opener, viewer)
+			cmd.Stderr = os.Stderr
+			if err := cmd.Run(); err == nil {
+				fmt.Fprintln(os.Stdout, viewer)
+				return nil
+			}
+		}
+	}
+	cmd := exec.Command(opener, viewer)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }

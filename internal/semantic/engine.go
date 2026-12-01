@@ -222,7 +222,10 @@ func stateNames(states []uint32) []string {
 			out = append(out, s.name)
 		}
 	}
-	if !stateHas(states, 8) || !stateHas(states, 24) {
+	// GTK4 sets ATSPI_STATE_SENSITIVE (24) without ATSPI_STATE_ENABLED (8) on
+	// active controls; disabled controls across GTK3, GTK4, Qt, and Chromium
+	// clear both bits.
+	if !stateHas(states, 8) && !stateHas(states, 24) {
 		out = append(out, "disabled")
 	}
 	if stateHas(states, 23) {
@@ -241,6 +244,8 @@ func normalizeRole(role string, interfaces map[string]bool) string {
 		return "button"
 	case "check box":
 		return "checkbox"
+	case "switch", "toggle switch":
+		return "switch"
 	case "radio button":
 		return "radio"
 	case "menu item", "tearoff menu item":
@@ -249,7 +254,7 @@ func normalizeRole(role string, interfaces map[string]bool) string {
 		return "menuitemcheckbox"
 	case "radio menu item":
 		return "menuitemradio"
-	case "text", "entry", "password text", "editbar":
+	case "text", "text box", "search box", "entry", "password text", "editbar":
 		if interfaces[editableText] || r != "text" {
 			return "textbox"
 		}
@@ -306,12 +311,15 @@ func normalizeRole(role string, interfaces map[string]bool) string {
 }
 
 type scanEntry struct {
-	ref        objectRef
-	parent     string
-	parentRole string
-	depth      int
-	pid        uint32
-	window     uint32
+	ref            objectRef
+	parent         string
+	parentRole     string
+	depth          int
+	pid            uint32
+	window         uint32
+	windowRelative bool
+	originX        int
+	originY        int
 }
 
 func (e *Engine) Snapshot(ctx context.Context) ([]model.Node, error) {
@@ -329,70 +337,138 @@ func (e *Engine) Snapshot(ctx context.Context) ([]model.Node, error) {
 	if err = call(ctx, e.conn.Object(registry, rootPath), accessible+".GetChildren").Store(&children); err != nil {
 		return nil, fmt.Errorf("AT-SPI2 registry: %w", err)
 	}
-	if len(children) > 2500 {
-		children = children[:2500]
+	const maxNodes = 2500
+	if len(children) > maxNodes {
+		children = children[:maxNodes]
 	}
-	queue := make([]scanEntry, 0, len(children))
-	for _, r := range children {
-		queue = append(queue, scanEntry{ref: r})
-	}
-	refs := map[string]objectInfo{}
-	nodes := []model.Node{}
-	visited := map[string]bool{}
-	pidCache := map[string]uint32{}
-	for len(queue) > 0 && len(visited) < 2500 {
-		if ctx.Err() != nil {
-			break
-		}
-		q := queue[0]
-		queue = queue[1:]
-		if q.depth > 48 || q.ref.Bus == "" || !q.ref.Path.IsValid() || q.ref.Path == "/org/a11y/atspi/null" {
-			continue
-		}
-		id := nodeID(q.ref)
-		if visited[id] {
-			continue
-		}
-		visited[id] = true
-		obj := e.conn.Object(q.ref.Bus, q.ref.Path)
-		var states []uint32
-		if call(ctx, obj, accessible+".GetState").Store(&states) != nil || stateHas(states, 6) {
-			continue
-		}
-		if q.pid == 0 {
-			pid, ok := pidCache[q.ref.Bus]
-			if !ok {
+
+	var (
+		mu       sync.Mutex
+		visited  = make(map[string]bool, 128)
+		pidCache = make(map[string]uint32, 16)
+		refs     = make(map[string]objectInfo, 128)
+		nodes    = make([]model.Node, 0, 128)
+	)
+
+	// Walk each AT-SPI2 application sequentially (GUI main loops are single-threaded,
+	// so hammering one app concurrently can stall or drop replies), while scanning
+	// up to 4 distinct applications in parallel.
+	scanApp := func(rootRef objectRef) {
+		queue := []scanEntry{{ref: rootRef}}
+		for len(queue) > 0 && ctx.Err() == nil {
+			q := queue[0]
+			queue = queue[1:]
+			if q.depth > 48 || q.ref.Bus == "" || !q.ref.Path.IsValid() || q.ref.Path == "/org/a11y/atspi/null" {
+				continue
+			}
+			id := nodeID(q.ref)
+			mu.Lock()
+			if visited[id] || len(visited) >= maxNodes {
+				mu.Unlock()
+				continue
+			}
+			visited[id] = true
+			pid := q.pid
+			if pid == 0 {
+				pid = pidCache[q.ref.Bus]
+			}
+			mu.Unlock()
+
+			obj := e.conn.Object(q.ref.Bus, q.ref.Path)
+			var states []uint32
+			if call(ctx, obj, accessible+".GetState").Store(&states) != nil || stateHas(states, 6) {
+				continue
+			}
+			if pid == 0 {
 				_ = call(ctx, e.conn.BusObject(), "org.freedesktop.DBus.GetConnectionUnixProcessID", q.ref.Bus).Store(&pid)
+				mu.Lock()
 				pidCache[q.ref.Bus] = pid
+				mu.Unlock()
 			}
 			q.pid = pid
-		}
-		var rawInterfaces []string
-		_ = call(ctx, obj, accessible+".GetInterfaces").Store(&rawInterfaces)
-		interfaces := map[string]bool{}
-		for _, i := range rawInterfaces {
-			interfaces[i] = true
-		}
-		var role string
-		if call(ctx, obj, accessible+".GetRoleName").Store(&role) != nil {
-			continue
-		}
-		visible := stateHas(states, 25) && stateHas(states, 30)
-		if visible && interfaces[component] {
-			var ext struct{ X, Y, Width, Height int32 }
-			if call(ctx, obj, component+".GetExtents", uint32(0)).Store(&ext) == nil {
-				bounds := intersect(model.Rect{X: int(ext.X), Y: int(ext.Y), Width: int(ext.Width), Height: int(ext.Height)}, screen)
-				if area(bounds) > 0 {
-					w, ok := windowFor(bounds, role, q.parentRole, q.pid, q.window, windows)
-					if ok {
+
+			var rawInterfaces []string
+			_ = call(ctx, obj, accessible+".GetInterfaces").Store(&rawInterfaces)
+			interfaces := make(map[string]bool, len(rawInterfaces))
+			for _, i := range rawInterfaces {
+				interfaces[i] = true
+			}
+			var role string
+			if call(ctx, obj, accessible+".GetRoleName").Store(&role) != nil {
+				continue
+			}
+			visible := stateHas(states, 25) && stateHas(states, 30)
+			if visible && interfaces[component] {
+				var ext struct{ X, Y, Width, Height int32 }
+				if call(ctx, obj, component+".GetExtents", uint32(0)).Store(&ext) == nil {
+					rawRect := model.Rect{X: int(ext.X), Y: int(ext.Y), Width: int(ext.Width), Height: int(ext.Height)}
+					var cachedName string
+					hasName := false
+					readName := func() string {
+						if !hasName {
+							var name dbus.Variant
+							if call(ctx, obj, properties+".Get", accessible, "Name").Store(&name) == nil {
+								cachedName, _ = name.Value().(string)
+								cachedName = clean(cachedName, 1024)
+							}
+							hasName = true
+						}
+						return cachedName
+					}
+
+					if q.windowRelative && ext.X == 0 && ext.Y == 0 {
+						var ext1 struct{ X, Y, Width, Height int32 }
+						if call(ctx, obj, component+".GetExtents", uint32(1)).Store(&ext1) == nil && ext1.Width > 0 && ext1.Height > 0 {
+							rawRect = model.Rect{
+								X:      q.originX + int(ext1.X),
+								Y:      q.originY + int(ext1.Y),
+								Width:  int(ext1.Width),
+								Height: int(ext1.Height),
+							}
+						}
+					}
+
+					bounds := intersect(rawRect, screen)
+					var w desktop.Window
+					var ok bool
+					if area(bounds) > 0 {
+						w, ok = windowFor(bounds, role, q.parentRole, q.pid, q.window, windows)
+					}
+
+					// GTK4 on X11 reports (0, 0, W, H) for GetExtents(SCREEN) even when the
+					// X11 window is positioned elsewhere. Detect this at the toplevel boundary
+					// and resolve descendants via GetExtents(WINDOW) + X11 window origin.
+					if !q.windowRelative && ownsWindow(role) && ext.X == 0 && ext.Y == 0 && ext.Width > 0 && ext.Height > 0 {
+						needsFallback := !ok || (q.pid != 0 && w.PID != q.pid) || (w.Bounds.X != 0 || w.Bounds.Y != 0)
+						if needsFallback {
+							if fw, fok := matchWindowFallback(q.pid, readName(), int(ext.Width), int(ext.Height), windows); fok {
+								var ext1 struct{ X, Y, Width, Height int32 }
+								if call(ctx, obj, component+".GetExtents", uint32(1)).Store(&ext1) == nil && (ext1.X != 0 || ext1.Y != 0 || fw.Bounds.X != 0 || fw.Bounds.Y != 0) {
+									q.windowRelative = true
+									q.originX = fw.Bounds.X - int(ext1.X)
+									q.originY = fw.Bounds.Y - int(ext1.Y)
+									w, ok = fw, true
+									bounds = intersect(fw.Bounds, screen)
+								}
+							}
+						}
+					}
+
+					if ok && area(bounds) > 0 {
 						q.window = w.ID
 						bounds = visibleBounds(intersect(bounds, w.Bounds), w.ID, w.Z, windows)
 						if area(bounds) > 0 {
-							n := model.Node{ID: id, Parent: q.parent, Role: normalizeRole(role, interfaces), States: stateNames(states), Actions: []string{}, Bounds: bounds, Window: w.ID, Z: w.Z, Depth: q.depth}
-							var name dbus.Variant
-							if call(ctx, obj, properties+".Get", accessible, "Name").Store(&name) == nil {
-								n.Name, _ = name.Value().(string)
-								n.Name = clean(n.Name, 1024)
+							n := model.Node{
+								ID:      id,
+								Parent:  q.parent,
+								Role:    normalizeRole(role, interfaces),
+								Name:    readName(),
+								States:  stateNames(states),
+								Actions: []string{},
+								Bounds:  bounds,
+								Window:  w.ID,
+								Z:       w.Z,
+								Depth:   q.depth,
 							}
 							info := objectInfo{Ref: q.ref, Interfaces: interfaces, Role: role}
 							if interfaces[actionInterface] {
@@ -420,28 +496,60 @@ func (e *Engine) Snapshot(ctx context.Context) ([]model.Node, error) {
 									n.Value = clean(fmt.Sprint(v.Value()), 128)
 								}
 							}
+							mu.Lock()
 							nodes = append(nodes, n)
 							refs[id] = info
+							mu.Unlock()
 							q.parent = id
 						}
 					}
 				}
 			}
-		}
-		// Hidden applications and structural parents may still own visible menus;
-		// traverse them rather than relying on ancestor visibility propagation.
-		var kids []objectRef
-		if call(ctx, obj, accessible+".GetChildren").Store(&kids) == nil {
-			// Bound pending traversal as well as visited nodes. A broad tree
-			// must not multiply a 2500-node budget into millions of queued refs.
-			remaining := max(0, 2500-len(visited)-len(queue))
-			if len(kids) > remaining {
-				kids = kids[:remaining]
+
+			// Hidden applications and structural parents may still own visible menus;
+			// traverse them rather than relying on ancestor visibility propagation.
+			var kids []objectRef
+			if call(ctx, obj, accessible+".GetChildren").Store(&kids) == nil && len(kids) > 0 {
+				mu.Lock()
+				remaining := max(0, maxNodes-len(visited)-len(queue))
+				mu.Unlock()
+				if len(kids) > remaining {
+					kids = kids[:remaining]
+				}
+				for _, r := range kids {
+					queue = append(queue, scanEntry{
+						ref:            r,
+						parent:         q.parent,
+						parentRole:     role,
+						depth:          q.depth + 1,
+						pid:            q.pid,
+						window:         q.window,
+						windowRelative: q.windowRelative,
+						originX:        q.originX,
+						originY:        q.originY,
+					})
+				}
 			}
-			for _, r := range kids {
-				queue = append(queue, scanEntry{ref: r, parent: q.parent, parentRole: role, depth: q.depth + 1, pid: q.pid, window: q.window})
-			}
 		}
+	}
+
+	if len(children) <= 1 {
+		for _, r := range children {
+			scanApp(r)
+		}
+	} else {
+		sem := make(chan struct{}, min(4, len(children)))
+		var wg sync.WaitGroup
+		for _, r := range children {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(ref objectRef) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				scanApp(ref)
+			}(r)
+		}
+		wg.Wait()
 	}
 	// Preserve an explicit visual route for X11 windows and leaf drawing areas
 	// which offer no actionable accessibility descendants.
@@ -542,7 +650,7 @@ func (e *Engine) Act(ctx context.Context, a model.Action, n model.Node) error {
 		x, y = *a.X, *a.Y
 	}
 	width, height := e.desktop.Size()
-	if (a.Action == "click" || a.Action == "double_click" || a.Action == "right_click") && (x < 0 || y < 0 || x >= width || y >= height) {
+	if (a.Action == "click" || a.Action == "double_click" || a.Action == "right_click" || a.Action == "move" || a.Action == "hover" || a.Action == "scroll" || a.Action == "drag") && (x < 0 || y < 0 || x >= width || y >= height) {
 		return errors.New("coordinates outside virtual display")
 	}
 	switch a.Action {
@@ -565,6 +673,15 @@ func (e *Engine) Act(ctx context.Context, a model.Action, n model.Node) error {
 		return e.desktop.Click(x, y, 1, 2)
 	case "right_click":
 		return e.desktop.Click(x, y, 3, 1)
+	case "move", "hover":
+		return e.desktop.Move(x, y)
+	case "scroll":
+		return e.desktop.Scroll(x, y, a.ScrollX, a.ScrollY)
+	case "drag":
+		if a.ToX == nil || a.ToY == nil {
+			return errors.New("drag requires to_x and to_y")
+		}
+		return e.desktop.Drag(ctx, x, y, *a.ToX, *a.ToY, a.Steps)
 	case "set_text":
 		if len(a.Text) > 1024*1024 || !utf8.ValidString(a.Text) {
 			return errors.New("text must be valid UTF-8 and at most 1 MiB")
@@ -592,6 +709,13 @@ func (e *Engine) Act(ctx context.Context, a model.Action, n model.Node) error {
 			return err
 		}
 		return e.desktop.Paste(a.Text)
+	case "type_text":
+		if n.ID != "" {
+			if err := focus(); err != nil {
+				return err
+			}
+		}
+		return e.desktop.TypeText(ctx, a.Text)
 	case "focus":
 		return focus()
 	case "press_key":

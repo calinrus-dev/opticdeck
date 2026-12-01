@@ -13,6 +13,14 @@ const takeoverButton = $('takeover');
 const stopButton = $('stop-session');
 const stopDialog = $('stop-dialog');
 const appOutline = $('app-outline');
+const soundToggle = $('sound-toggle');
+const reportButton = $('open-report');
+const reportDialog = $('report-dialog');
+const reportSummary = $('report-summary');
+let lastAgentPhase = '';
+let reportBlobURL = '';
+let audioCtx;
+let hydratedHistory = false;
 const elements = new Map();
 const nodes = new Map();
 const pending = new Map();
@@ -106,7 +114,57 @@ const agentPhases = new Map([
   ['idle', 'Idle'], ['working', 'Working'], ['waiting', 'Waiting'], ['done', 'Done'], ['error', 'Error'],
 ]);
 
-function setAgentStatus(status) {
+function playBrowserCue(kind) {
+  if (!soundToggle || !soundToggle.checked) return;
+  try {
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextCtor) return;
+    if (!audioCtx) audioCtx = new AudioContextCtor();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime;
+    const notes = kind === 'done' ? [[523.25, 0, 0.11], [783.99, 0.12, 0.16]]
+      : (kind === 'waiting' || kind === 'attention') ? [[659.25, 0, 0.09], [659.25, 0.14, 0.11]]
+      : kind === 'error' ? [[329.63, 0, 0.11], [220.0, 0.13, 0.17]]
+      : [[587.33, 0, 0.09]];
+    for (const [freq, offset, dur] of notes) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    }
+  } catch {
+    // Ignore autoplay or unsupported AudioContext errors.
+  }
+}
+
+function updateSummaryBar(summary) {
+  if (!reportSummary || !summary) return;
+  const total = summary.actions_total || 0;
+  const failed = summary.actions_failed || 0;
+  const launches = summary.launches_total || 0;
+  const captures = summary.captures_total || 0;
+  const avg = summary.avg_action_ms || 0;
+  if (total === 0 && launches === 0 && captures === 0) {
+    reportSummary.hidden = true;
+    return;
+  }
+  const parts = [`${total} ${total === 1 ? 'action' : 'actions'}`];
+  if (failed > 0) parts.push(`${failed} failed`);
+  if (avg > 0) parts.push(`avg ${avg}ms`);
+  if (launches > 0) parts.push(`${launches} app${launches === 1 ? '' : 's'}`);
+  if (captures > 0) parts.push(`${captures} capture${captures === 1 ? '' : 's'}`);
+  reportSummary.textContent = parts.join(' · ');
+  reportSummary.hidden = false;
+}
+
+function setAgentStatus(status, fromLiveEvent = false) {
   const phase = agentPhases.get(status?.phase);
   const panel = $('agent-status');
   if (phase) panel.dataset.phase = status.phase;
@@ -116,6 +174,11 @@ function setAgentStatus(status) {
   if ($('agent-phase').textContent !== phaseText) $('agent-phase').textContent = phaseText;
   if ($('agent-label').textContent !== detail) $('agent-label').textContent = detail;
   $('agent-label').hidden = !detail;
+  if (fromLiveEvent && status?.phase && status.phase !== lastAgentPhase &&
+      (status.phase === 'done' || status.phase === 'waiting' || status.phase === 'error')) {
+    playBrowserCue(status.phase);
+  }
+  lastAgentPhase = status?.phase || '';
 }
 
 function showError(message) {
@@ -249,7 +312,7 @@ function isEditable(node, role) {
 function tagFor(node, role) {
   if (node.vision_fallback) return 'div';
   if (isEditable(node, role)) return (node.states || []).some(state => state === 'multi-line' || state === 'multiline') ? 'textarea' : 'input';
-  if (role === 'checkbox' || role === 'radio') return 'input';
+  if (role === 'checkbox' || role === 'radio' || role === 'switch') return 'input';
   if (['button', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'link'].includes(role)) return 'button';
   return 'div';
 }
@@ -340,7 +403,8 @@ function createElement(node, role, tag) {
   if (tag === 'button') element.type = 'button';
   const editable = isEditable(node, role) && !node.vision_fallback;
   if (tag === 'input') {
-    element.type = role === 'checkbox' ? 'checkbox' : role === 'radio' ? 'radio' : (node.states || []).includes('protected') || String(node.role).includes('password') ? 'password' : 'text';
+    element.type = (role === 'checkbox' || role === 'switch') ? 'checkbox' : role === 'radio' ? 'radio' : (node.states || []).includes('protected') || String(node.role).includes('password') ? 'password' : 'text';
+    if (role === 'switch') element.setAttribute('role', 'switch');
     if (editable) { element.autocomplete = 'off'; element.spellcheck = false; }
   }
   element.addEventListener('click', event => {
@@ -350,7 +414,7 @@ function createElement(node, role, tag) {
       run(perform(node.id, 'focus'));
       return;
     }
-    if (role === 'checkbox' || role === 'radio') event.preventDefault();
+    if (role === 'checkbox' || role === 'radio' || role === 'switch') event.preventDefault();
     // Collapse the two click events preceding dblclick into one double action.
     // Programmatic element.click() has detail=0 and can dispatch immediately.
     const point = node.vision_fallback ? nativePoint(event) : {};
@@ -535,7 +599,17 @@ function syncSnapshot(message) {
   updateHierarchy();
   updateMetrics();
   setControl(message.control || control);
-  setAgentStatus(message.agent_status);
+  setAgentStatus(message.agent_status, false);
+  if (message.preferences && soundToggle && typeof message.preferences.sound_enabled === 'boolean') {
+    soundToggle.checked = message.preferences.sound_enabled;
+  }
+  if (message.summary) updateSummaryBar(message.summary);
+  if (!hydratedHistory && Array.isArray(message.history) && message.history.length > 0) {
+    hydratedHistory = true;
+    for (const entry of message.history) {
+      if (entry.kind === 'action') addLog(entry, true);
+    }
+  }
   updateConnectedStatus();
   if (!staleNotice) clearError();
 }
@@ -560,6 +634,7 @@ function updateSessionControls() {
   pauseButton.disabled = !available || manual || pendingControl;
   takeoverButton.disabled = !available || (control.paused && !isOwner()) || pendingControl;
   stopButton.disabled = !available || stopPending;
+  if (reportButton) reportButton.disabled = !available;
   appOutline.disabled = !available || isOwner() || appOutline.options.length < 2;
 }
 
@@ -591,10 +666,12 @@ function setControl(next) {
 
 const actionLabels = new Map([
   ['click', 'Click'], ['double_click', 'Double click'], ['right_click', 'Right click'],
-  ['focus', 'Focus'], ['set_text', 'Edit text'], ['press_key', 'Key press'], ['hold_key', 'Hold key'], ['shortcut', 'Shortcut'],
+  ['move', 'Move pointer'], ['hover', 'Hover'], ['drag', 'Drag'], ['scroll', 'Scroll'],
+  ['focus', 'Focus'], ['set_text', 'Edit text'], ['type_text', 'Type text'],
+  ['press_key', 'Key press'], ['hold_key', 'Hold key'], ['shortcut', 'Shortcut'],
 ]);
 const namedTargetRoles = new Map([
-  ['button', 'Button'], ['checkbox', 'Checkbox'], ['radio', 'Radio button'], ['menuitem', 'Menu item'],
+  ['button', 'Button'], ['checkbox', 'Checkbox'], ['switch', 'Switch'], ['radio', 'Radio button'], ['menuitem', 'Menu item'],
   ['menuitemcheckbox', 'Menu item'], ['menuitemradio', 'Menu item'], ['tab', 'Tab'],
   ['link', 'Link'], ['slider', 'Slider'],
 ]);
@@ -633,7 +710,7 @@ function highlightAction(id, failed = false) {
   highlightTimer = setTimeout(clearActionHighlight, 1400);
 }
 
-function addLog(message) {
+function addLog(message, fromHistory = false) {
   const action = actionLabels.get(message.action) || 'Desktop action';
   const target = actionTarget(message.node, message.target_name);
   const failed = message.ok === false;
@@ -647,6 +724,12 @@ function addLog(message) {
   if (actionLabels.has(message.action)) li.dataset.action = message.action;
   const summary = document.createElement('strong');
   summary.textContent = label;
+  if (typeof message.duration_ms === 'number' && message.duration_ms > 0) {
+    const dur = document.createElement('span');
+    dur.className = 'activity-duration';
+    dur.textContent = `${message.duration_ms}ms`;
+    summary.appendChild(dur);
+  }
   li.appendChild(summary);
   const time = document.createElement('time');
   const date = message.time ? new Date(message.time) : new Date();
@@ -666,7 +749,8 @@ function addLog(message) {
   actionLog.appendChild(li);
   while (actionLog.children.length > 200) actionLog.firstChild.remove();
   if (atEnd) actionLog.scrollTop = actionLog.scrollHeight;
-  highlightAction(message.node, failed);
+  if (message.summary) updateSummaryBar(message.summary);
+  if (!fromHistory) highlightAction(message.node, failed);
 }
 
 function connectRFB(delay = 0) {
@@ -732,7 +816,15 @@ function connect() {
         case 'snapshot': syncSnapshot(message); break;
         case 'diff': syncDiff(message); break;
         case 'control': setControl(message.control || message); break;
-        case 'agent_status': setAgentStatus(message.status); break;
+        case 'agent_status': setAgentStatus(message.status, true); break;
+        case 'preferences':
+          if (message.preferences && soundToggle && typeof message.preferences.sound_enabled === 'boolean') {
+            soundToggle.checked = message.preferences.sound_enabled;
+          }
+          break;
+        case 'notify':
+          if (message.kind) playBrowserCue(message.kind);
+          break;
         case 'lease':
           if (isOwner() && typeof message.token === 'string') {
             lease = message.token;
@@ -873,6 +965,37 @@ document.addEventListener('keydown', event => {
 }, true);
 
 $('hitboxes').addEventListener('change', event => overlay.classList.toggle('show-hitboxes', event.target.checked));
+if (soundToggle) {
+  soundToggle.addEventListener('change', () => {
+    if (soundToggle.checked) playBrowserCue('info');
+    if (online()) {
+      postSession('/api/preferences', { sound_enabled: soundToggle.checked }).catch(() => {});
+    }
+  });
+}
+if (reportButton && reportDialog) {
+  reportButton.addEventListener('click', async () => {
+    if (reportButton.disabled) return;
+    $('report-markdown').textContent = 'Loading report…';
+    reportDialog.showModal();
+    try {
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/report?format=md&limit=100', { headers, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const md = await res.text();
+      $('report-markdown').textContent = md;
+      if (reportBlobURL) URL.revokeObjectURL(reportBlobURL);
+      reportBlobURL = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+      $('download-report').href = reportBlobURL;
+    } catch {
+      $('report-markdown').textContent = 'Could not load session report.';
+    }
+  });
+  $('copy-report')?.addEventListener('click', () => {
+    navigator.clipboard?.writeText($('report-markdown').textContent || '').catch(() => {});
+  });
+}
 appOutline.addEventListener('change', updateWindowOutline);
 takeoverButton.addEventListener('click', async () => {
   if (takeoverButton.disabled) return;

@@ -2,6 +2,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -28,17 +29,19 @@ type Window struct {
 }
 
 type Desktop struct {
-	conn    *xgb.Conn
-	root    xproto.Window
-	owner   xproto.Window
-	atoms   map[string]xproto.Atom
-	events  chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	inputMu sync.Mutex
-	clipMu  sync.Mutex
-	clip    string
-	pending map[xproto.Window]chan xproto.SelectionNotifyEvent
+	conn        *xgb.Conn
+	root        xproto.Window
+	owner       xproto.Window
+	atoms       map[string]xproto.Atom
+	events      chan struct{}
+	done        chan struct{}
+	once        sync.Once
+	inputMu     sync.Mutex
+	clipMu      sync.Mutex
+	clip        string
+	pending     map[xproto.Window]chan xproto.SelectionNotifyEvent
+	keymapMu    sync.Mutex
+	keymapCache map[uint32]mappedKey
 }
 
 // Open never consults DISPLAY: callers must provide a local virtual display.
@@ -55,7 +58,13 @@ func Open(display string) (*Desktop, error) {
 	if err = xtest.Init(c); err != nil {
 		return fail(fmt.Errorf("XTEST is required: %w", err))
 	}
-	for _, name := range []string{"_NET_CLIENT_LIST_STACKING", "_NET_FRAME_EXTENTS", "_NET_WM_PID", "_NET_WM_NAME", "_NET_ACTIVE_WINDOW", "WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "TEXT", "STRING", "INCR", "SEMADESK_CLIPBOARD"} {
+	for _, name := range []string{
+		"_NET_CLIENT_LIST_STACKING", "_NET_FRAME_EXTENTS", "_NET_WM_PID", "_NET_WM_NAME",
+		"_NET_ACTIVE_WINDOW", "_NET_CLOSE_WINDOW", "_NET_WM_STATE",
+		"_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
+		"_NET_MOVERESIZE_WINDOW", "WM_CHANGE_STATE", "WM_NAME",
+		"UTF8_STRING", "CLIPBOARD", "TARGETS", "TEXT", "STRING", "INCR", "SEMADESK_CLIPBOARD",
+	} {
 		a, e := xproto.InternAtom(c, false, uint16(len(name)), name).Reply()
 		if e != nil {
 			return fail(e)
@@ -114,6 +123,10 @@ func (d *Desktop) eventLoop() {
 				default:
 				}
 			}
+		case xproto.MappingNotifyEvent:
+			d.keymapMu.Lock()
+			d.keymapCache = nil
+			d.keymapMu.Unlock()
 		case xproto.ConfigureNotifyEvent, xproto.PropertyNotifyEvent, xproto.MapNotifyEvent, xproto.UnmapNotifyEvent, xproto.DestroyNotifyEvent, xproto.ReparentNotifyEvent, xproto.FocusInEvent, xproto.FocusOutEvent:
 			d.changed()
 		}
@@ -295,6 +308,220 @@ func (d *Desktop) Focus(window uint32) error {
 		return err
 	}
 	return xproto.SetInputFocusChecked(d.conn, xproto.InputFocusPointerRoot, w, xproto.TimeCurrentTime).Check()
+}
+
+func (d *Desktop) Move(x, y int) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	w, h := d.Size()
+	if x < 0 || y < 0 || x >= w || y >= h || x > 32767 || y > 32767 {
+		return errors.New("pointer coordinates outside virtual framebuffer")
+	}
+	return d.fake(xproto.MotionNotify, 0, x, y)
+}
+
+// Scroll emits X11 wheel events (4=up, 5=down, 6=left, 7=right). Positive dy
+// scrolls down and positive dx scrolls right, matching standard UI conventions.
+func (d *Desktop) Scroll(x, y, dx, dy int) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	w, h := d.Size()
+	if x < 0 || y < 0 || x >= w || y >= h || x > 32767 || y > 32767 {
+		return errors.New("scroll coordinates outside virtual framebuffer")
+	}
+	if dx == 0 && dy == 0 {
+		return errors.New("scroll requires non-zero scroll_x or scroll_y")
+	}
+	if dx < -20 || dx > 20 || dy < -20 || dy > 20 {
+		return errors.New("scroll steps must be between -20 and 20")
+	}
+	if err := d.fake(xproto.MotionNotify, 0, x, y); err != nil {
+		return err
+	}
+	emit := func(button byte, count int) error {
+		for i := 0; i < count; i++ {
+			if err := d.fake(xproto.ButtonPress, button, 0, 0); err != nil {
+				_ = d.fake(xproto.ButtonRelease, button, 0, 0)
+				return err
+			}
+			if err := d.fake(xproto.ButtonRelease, button, 0, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if dy > 0 {
+		if err := emit(5, dy); err != nil {
+			return err
+		}
+	} else if dy < 0 {
+		if err := emit(4, -dy); err != nil {
+			return err
+		}
+	}
+	if dx > 0 {
+		if err := emit(7, dx); err != nil {
+			return err
+		}
+	} else if dx < 0 {
+		if err := emit(6, -dx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Drag presses left mouse button at (x1,y1), interpolates smoothly to (x2,y2),
+// and releases. Deferred release guarantees no stuck button on cancellation.
+func (d *Desktop) Drag(ctx context.Context, x1, y1, x2, y2, steps int) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	w, h := d.Size()
+	if x1 < 0 || y1 < 0 || x1 >= w || y1 >= h || x2 < 0 || y2 < 0 || x2 >= w || y2 >= h ||
+		x1 > 32767 || y1 > 32767 || x2 > 32767 || y2 > 32767 {
+		return errors.New("drag coordinates outside virtual framebuffer")
+	}
+	if steps <= 0 {
+		steps = 10
+	}
+	if steps > 60 {
+		steps = 60
+	}
+	if err := d.fake(xproto.MotionNotify, 0, x1, y1); err != nil {
+		return err
+	}
+	if err := d.fake(xproto.ButtonPress, 1, 0, 0); err != nil {
+		return err
+	}
+	released := false
+	defer func() {
+		if !released {
+			_ = d.fake(xproto.ButtonRelease, 1, 0, 0)
+		}
+	}()
+	for i := 1; i <= steps; i++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(12 * time.Millisecond):
+		}
+		cx := x1 + (x2-x1)*i/steps
+		cy := y1 + (y2-y1)*i/steps
+		if err := d.fake(xproto.MotionNotify, 0, cx, cy); err != nil {
+			return err
+		}
+	}
+	if err := d.fake(xproto.ButtonRelease, 1, 0, 0); err != nil {
+		return err
+	}
+	released = true
+	return nil
+}
+
+func (d *Desktop) ActiveWindow() uint32 {
+	p, err := d.property(d.root, "_NET_ACTIVE_WINDOW", 1)
+	if err != nil {
+		return 0
+	}
+	if v := uints(p); len(v) > 0 {
+		return v[0]
+	}
+	return 0
+}
+
+func (d *Desktop) CloseWindow(window uint32) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	w := xproto.Window(window)
+	event := xproto.ClientMessageEvent{
+		Format: 32,
+		Window: w,
+		Type:   d.atoms["_NET_CLOSE_WINDOW"],
+		Data:   xproto.ClientMessageDataUnionData32New([]uint32{0, 2, 0, 0, 0}),
+	}
+	return xproto.SendEventChecked(d.conn, false, d.root, xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify, string(event.Bytes())).Check()
+}
+
+func (d *Desktop) SetWindowState(window uint32, action string) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	w := xproto.Window(window)
+	switch action {
+	case "maximize", "restore":
+		op := uint32(1) // _NET_WM_STATE_ADD
+		if action == "restore" {
+			op = 0 // _NET_WM_STATE_REMOVE
+		}
+		event := xproto.ClientMessageEvent{
+			Format: 32,
+			Window: w,
+			Type:   d.atoms["_NET_WM_STATE"],
+			Data: xproto.ClientMessageDataUnionData32New([]uint32{
+				op,
+				uint32(d.atoms["_NET_WM_STATE_MAXIMIZED_VERT"]),
+				uint32(d.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"]),
+				2, 0,
+			}),
+		}
+		return xproto.SendEventChecked(d.conn, false, d.root, xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify, string(event.Bytes())).Check()
+	case "minimize":
+		// ICCCM IconicState = 3
+		event := xproto.ClientMessageEvent{
+			Format: 32,
+			Window: w,
+			Type:   d.atoms["WM_CHANGE_STATE"],
+			Data:   xproto.ClientMessageDataUnionData32New([]uint32{3, 0, 0, 0, 0}),
+		}
+		return xproto.SendEventChecked(d.conn, false, d.root, xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify, string(event.Bytes())).Check()
+	default:
+		return fmt.Errorf("unsupported window state action %q", action)
+	}
+}
+
+func (d *Desktop) MoveResizeWindow(window uint32, x, y, width, height *int) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	dw, dh := d.Size()
+	var flags uint32 = 2 << 12 // source indication = pager/tool
+	var vx, vy, vw, vh uint32
+	if x != nil {
+		if *x < 0 || *x >= dw {
+			return errors.New("window x outside virtual framebuffer")
+		}
+		flags |= 1 << 8
+		vx = uint32(*x)
+	}
+	if y != nil {
+		if *y < 0 || *y >= dh {
+			return errors.New("window y outside virtual framebuffer")
+		}
+		flags |= 1 << 9
+		vy = uint32(*y)
+	}
+	if width != nil {
+		if *width < 64 || *width > dw {
+			return errors.New("window width out of range")
+		}
+		flags |= 1 << 10
+		vw = uint32(*width)
+	}
+	if height != nil {
+		if *height < 64 || *height > dh {
+			return errors.New("window height out of range")
+		}
+		flags |= 1 << 11
+		vh = uint32(*height)
+	}
+	if flags == (2 << 12) {
+		return errors.New("move/resize requires at least one of x, y, width, height")
+	}
+	event := xproto.ClientMessageEvent{
+		Format: 32,
+		Window: xproto.Window(window),
+		Type:   d.atoms["_NET_MOVERESIZE_WINDOW"],
+		Data:   xproto.ClientMessageDataUnionData32New([]uint32{flags, vx, vy, vw, vh}),
+	}
+	return xproto.SendEventChecked(d.conn, false, d.root, xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify, string(event.Bytes())).Check()
 }
 
 // SetClipboard owns CLIPBOARD and responds to UTF-8 ICCCM selection requests.

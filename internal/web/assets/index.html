@@ -14,6 +14,7 @@
     <span id="connection" class="status" role="status">Connecting…</span>
     <div class="viewer-controls">
       <label class="debug-toggle"><input id="hitboxes" type="checkbox"> Show hitboxes</label>
+      <label class="debug-toggle"><input id="sound-toggle" type="checkbox" checked> Sound cues</label>
       <button id="pause-agent" type="button" aria-keyshortcuts="Alt+Shift+P" aria-describedby="mode" disabled><span id="pause-agent-label">Pause agent</span><kbd aria-hidden="true">Alt+Shift+P</kbd></button>
       <button id="takeover" type="button" aria-describedby="mode" disabled>Take control</button>
       <button id="stop-session" class="danger-button" type="button" aria-keyshortcuts="Alt+Shift+Escape" aria-haspopup="dialog" disabled>Stop session<kbd aria-hidden="true">Alt+Shift+Esc</kbd></button><!-- gitleaks:allow (ARIA keyboard shortcut) -->
@@ -49,7 +50,11 @@
       <div id="error" role="alert" hidden></div>
     </section>
     <aside aria-label="Session details">
-      <h1>Activity</h1>
+      <div class="aside-head">
+        <h1>Activity</h1>
+        <button id="open-report" type="button" class="small-button" aria-haspopup="dialog" disabled>Report</button>
+      </div>
+      <p id="report-summary" class="report-summary" hidden></p>
       <p id="activity-empty" class="activity-empty">No actions yet.</p>
       <ol id="action-log" aria-label="Action log" aria-live="polite" aria-relevant="additions"></ol>
       <section class="clipboard-panel" aria-labelledby="clipboard-heading">
@@ -81,6 +86,19 @@
       <p id="contact-sheet-detail"></p>
       <img id="contact-sheet-image" alt="">
       <div class="contact-sheet-actions"><a id="contact-sheet-download" download>Save JPEG</a></div>
+    </form>
+  </dialog>
+  <dialog id="report-dialog" aria-labelledby="report-heading">
+    <form method="dialog">
+      <div class="contact-sheet-heading">
+        <h2 id="report-heading">Session report</h2>
+        <button type="submit" autofocus>Close</button>
+      </div>
+      <pre id="report-markdown" class="report-markdown">Loading report…</pre>
+      <div class="dialog-actions">
+        <button id="copy-report" type="button">Copy Markdown</button>
+        <a id="download-report" class="link-button" download="opticdeck-report.md">Download .md</a>
+      </div>
     </form>
   </dialog>
   <noscript>Enable JavaScript to connect to the desktop and sync its controls.</noscript>

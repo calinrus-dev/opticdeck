@@ -54,6 +54,13 @@ type mappedKey struct {
 }
 
 func (d *Desktop) keymap() (map[uint32]mappedKey, error) {
+	d.keymapMu.Lock()
+	if d.keymapCache != nil {
+		m := d.keymapCache
+		d.keymapMu.Unlock()
+		return m, nil
+	}
+	d.keymapMu.Unlock()
 	s := xproto.Setup(d.conn)
 	r, err := xproto.GetKeyboardMapping(d.conn, s.MinKeycode, byte(int(s.MaxKeycode)-int(s.MinKeycode)+1)).Reply()
 	if err != nil {
@@ -63,7 +70,7 @@ func (d *Desktop) keymap() (map[uint32]mappedKey, error) {
 	if per < 1 {
 		return nil, errors.New("X11 keyboard mapping is empty")
 	}
-	result := make(map[uint32]mappedKey)
+	result := make(map[uint32]mappedKey, len(r.Keysyms)/per*2)
 	for i := 0; i < len(r.Keysyms); i += per {
 		for column := 0; column < per && column < 2; column++ {
 			v := uint32(r.Keysyms[i+column])
@@ -75,7 +82,79 @@ func (d *Desktop) keymap() (map[uint32]mappedKey, error) {
 			}
 		}
 	}
+	d.keymapMu.Lock()
+	d.keymapCache = result
+	d.keymapMu.Unlock()
 	return result, nil
+}
+
+// TypeText sends individual X11 key events for ASCII/basic text, useful for
+// terminals, games, and canvases that ignore clipboard paste.
+func (d *Desktop) TypeText(ctx context.Context, text string) error {
+	if !utf8.ValidString(text) || len(text) > 4096 {
+		return errors.New("type_text requires valid UTF-8 and at most 4096 bytes")
+	}
+	if text == "" {
+		return nil
+	}
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	mapping, err := d.keymap()
+	if err != nil {
+		return err
+	}
+	shift, hasShift := mapping[0xffe1]
+	for _, r := range text {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var sym uint32
+		switch r {
+		case '\n':
+			sym = 0xff0d
+		case '\t':
+			sym = 0xff09
+		case '\r':
+			continue
+		default:
+			if r < 0x20 || r == 0x7f {
+				return errors.New("type_text does not accept control characters other than newline and tab")
+			}
+			if r <= 0xff {
+				sym = uint32(r)
+			} else {
+				sym = 0x01000000 | uint32(r)
+			}
+		}
+		m, ok := mapping[sym]
+		if !ok {
+			return errors.New("character is not in the virtual X11 keyboard map; use set_text for Unicode")
+		}
+		if m.shift {
+			if !hasShift {
+				return errors.New("virtual keyboard has no Shift key")
+			}
+			if err := d.fake(xproto.KeyPress, byte(shift.code), 0, 0); err != nil {
+				return err
+			}
+		}
+		pressErr := d.fake(xproto.KeyPress, byte(m.code), 0, 0)
+		relErr := d.fake(xproto.KeyRelease, byte(m.code), 0, 0)
+		var shiftErr error
+		if m.shift {
+			shiftErr = d.fake(xproto.KeyRelease, byte(shift.code), 0, 0)
+		}
+		if pressErr != nil {
+			return pressErr
+		}
+		if relErr != nil {
+			return relErr
+		}
+		if shiftErr != nil {
+			return shiftErr
+		}
+	}
+	return nil
 }
 
 func (d *Desktop) PressKey(key string) error {

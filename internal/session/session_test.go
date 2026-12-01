@@ -35,15 +35,15 @@ func TestApplicationOutputDoesNotReachSupervisorLog(t *testing.T) {
 func TestIsolatedEnvDoesNotReuseHostDisplayOrBus(t *testing.T) {
 	base := []string{"HOME=/home/user", "PATH=/usr/bin", "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "AT_SPI_BUS_ADDRESS=unix:path=/host/a11y", "XAUTHORITY=/host/auth", "XDG_RUNTIME_DIR=/host/run", "DBUS_STARTER_ADDRESS=host", "XDG_ACTIVATION_TOKEN=host", "ICEAUTHORITY=/host/ice", "XDG_DATA_HOME=/host/data", "XDG_SESSION_TYPE=wayland", "SWAYSOCK=/host/sway", "WINEPREFIX=/host/wine", "MOZ_ENABLE_WAYLAND=1", "SDL_VIDEODRIVER=wayland", "NIXOS_OZONE_WL=1"}
 	base = append(base, "ATSPI_BUS_ADDRESS=unix:path=/host/atspi", "ATSPI_DBUS_IMPLEMENTATION=dbus-broker")
-	base = append(base, "GDK_SCALE=2", "GDK_DPI_SCALE=0.5", "QT_AUTO_SCREEN_SCALE_FACTOR=1", "QT_SCREEN_SCALE_FACTORS=2")
+	base = append(base, "GDK_SCALE=2", "GDK_DPI_SCALE=0.5", "QT_AUTO_SCREEN_SCALE_FACTOR=1", "QT_SCREEN_SCALE_FACTORS=2", "PULSE_SERVER=unix:/host/pulse", "GSK_RENDERER=vulkan")
 	env := isolatedEnv(base, "/private", ":123", "unix:path=/private/bus", "/private/auth")
 	joined := strings.Join(env, "\n")
-	for _, forbidden := range []string{"=:0\n", "WAYLAND_DISPLAY=", "/host", "AT_SPI_BUS_ADDRESS=", "ATSPI_BUS_ADDRESS=", "ATSPI_DBUS_IMPLEMENTATION=dbus-broker", "DBUS_STARTER_ADDRESS=", "XDG_ACTIVATION_TOKEN=", "HOME=/home/user", "XDG_SESSION_TYPE=wayland", "SWAYSOCK=", "GDK_SCALE=", "GDK_DPI_SCALE=", "QT_AUTO_SCREEN_SCALE_FACTOR=", "QT_SCREEN_SCALE_FACTORS="} {
+	for _, forbidden := range []string{"=:0\n", "WAYLAND_DISPLAY=", "/host", "AT_SPI_BUS_ADDRESS=", "ATSPI_BUS_ADDRESS=", "ATSPI_DBUS_IMPLEMENTATION=dbus-broker", "DBUS_STARTER_ADDRESS=", "XDG_ACTIVATION_TOKEN=", "HOME=/home/user", "XDG_SESSION_TYPE=wayland", "SWAYSOCK=", "GDK_SCALE=", "GDK_DPI_SCALE=", "QT_AUTO_SCREEN_SCALE_FACTOR=", "QT_SCREEN_SCALE_FACTORS=", "PULSE_SERVER=", "GSK_RENDERER=vulkan"} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("host variable leaked: %s in %s", forbidden, joined)
 		}
 	}
-	for _, required := range []string{"HOME=/private/home", "XDG_DATA_HOME=/private/data", "ICEAUTHORITY=/private/home/.ICEauthority", "XDG_SESSION_TYPE=x11", "DISPLAY=:123", "DBUS_SESSION_BUS_ADDRESS=unix:path=/private/bus", "ATSPI_DBUS_IMPLEMENTATION=dbus-daemon", "XAUTHORITY=/private/auth", "GDK_BACKEND=x11", "QT_QPA_PLATFORM=xcb", "MOZ_ENABLE_WAYLAND=0", "SDL_VIDEODRIVER=x11", "ELECTRON_OZONE_PLATFORM_HINT=x11"} {
+	for _, required := range []string{"HOME=/private/home", "XDG_DATA_HOME=/private/data", "ICEAUTHORITY=/private/home/.ICEauthority", "XDG_SESSION_TYPE=x11", "DISPLAY=:123", "DBUS_SESSION_BUS_ADDRESS=unix:path=/private/bus", "ATSPI_DBUS_IMPLEMENTATION=dbus-daemon", "XAUTHORITY=/private/auth", "GDK_BACKEND=x11", "GTK_A11Y=atspi", "GSK_RENDERER=cairo", "QT_QPA_PLATFORM=xcb", "QT_ACCESSIBILITY=1", "SDL_AUDIODRIVER=dummy", "MOZ_ENABLE_WAYLAND=0", "SDL_VIDEODRIVER=x11", "ELECTRON_OZONE_PLATFORM_HINT=x11"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing %s", required)
 		}
