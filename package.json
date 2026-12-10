@@ -1,5 +1,5 @@
 {
-  "name": "semadesk-browser-tests",
+  "name": "opticdeck-browser-tests",
   "private": true,
   "devDependencies": {
     "playwright": "1.65.1"
