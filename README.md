@@ -1,6 +1,6 @@
 # OpticDeck
 
-[![CI](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml)
+[![CI](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/calinrus-dev/opticdeck/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/calinrus-dev/opticdeck)](https://github.com/calinrus-dev/opticdeck/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Isolated background Linux desktop for AI agents. Native app controls (AT-SPI2)
 are exposed as HTML/ARIA over a live noVNC view, a CLI, and a self-contained
@@ -15,7 +15,7 @@ windows, stealing focus, or leaking app audio over games or video playback.
 
 ## Install and setup
 
-Build on Linux with Go 1.25+ and Make. Runtime requires TigerVNC with Unix
+Build from `main` on Linux with Go 1.25+ and Make for the latest features below (GTK4, KWin integration, sound cues, reports, 12-tool MCP); prebuilt release archives are currently at [`v0.3.0`](https://github.com/calinrus-dev/opticdeck/releases/tag/v0.3.0). Runtime requires TigerVNC with Unix
 socket support (`-rfbunixpath`, `-rfbunixmode`, `-rfbport -1`), Openbox,
 D-Bus, AT-SPI2, and `xdg-utils`.
 
