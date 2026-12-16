@@ -15,7 +15,12 @@ windows, stealing focus, or leaking app audio over games or video playback.
 
 ## Install and setup
 
-Build from `main` on Linux with Go 1.25+ and Make for the latest features below (GTK4, KWin integration, sound cues, reports, 12-tool MCP); prebuilt release archives are currently at [`v0.3.0`](https://github.com/calinrus-dev/opticdeck/releases/tag/v0.3.0). Runtime requires TigerVNC with Unix
+The [prebuilt Linux release (v0.3.0)](https://github.com/calinrus-dev/opticdeck/releases/tag/v0.3.0)
+includes [five MCP tools](https://github.com/calinrus-dev/opticdeck/blob/v0.3.0/cmd/semadesk/mcp.go#L72-L110) for an existing session.
+Build from `main` with Go 1.25+ and Make for all [12 tools](#features),
+including session management, app launch and reports.
+
+Runtime requires TigerVNC with Unix
 socket support (`-rfbunixpath`, `-rfbunixmode`, `-rfbport -1`), Openbox,
 D-Bus, AT-SPI2, and `xdg-utils`.
 
