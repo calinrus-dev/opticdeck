@@ -64,6 +64,12 @@ Use [Watch an agent](USAGE.md#watch-an-agent) with the synthetic GTK fixture. To
 
 For the other targets, see the [Windows WPF test](WINDOWS.md#native-smoke-test) and [GTK, Qt and Electron workloads](BENCHMARKS.md#toolkit-benchmark). A distribution in the installer has a package recipe. Verify runtime behavior on that distribution separately.
 
+## Keyboard input and motion
+
+Run `node benchmarks/arcade/run.cjs` after `make build` with Chromium available. The [Relay Run fixture](../benchmarks/arcade/) uses synthetic data. The harness launches the app in a temporary desktop and verifies two relays, a blocked move, a dash and the final board position. Set `VASSAGO_ARCADE_FRAMES` to an empty directory to save four viewer screenshots with Playwright.
+
+On the [development build](BENCHMARKS.md#vassago-development-build), the run reached column 9, row 2 with both relays lit. The app timer showed 6.5 seconds. This is a functional check of key presses and holds. The timer includes the game's own delays.
+
 ## Historical runs
 
 These results describe earlier builds. The [Vassago measurements](BENCHMARKS.md#vassago-development-build) and CI results for your commit cover the current code.

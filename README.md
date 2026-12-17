@@ -93,8 +93,9 @@ Only the window scan includes X11 calls. To measure a running desktop, the [tool
 | --- | ---: | ---: | ---: | ---: |
 | GTK 3 | 2,389 B | 398 B | 7.00 ms | 6.59 ms |
 | Qt 6 | 2,101 B | 398 B | 6.13 ms | 6.88 ms |
+| Electron 43 | 5,391 B | 377 B | 7.88 ms | 7.75 ms |
 
-Both compact responses were smaller. The compact command had a lower median time in GTK and a higher one in Qt. These figures include CLI startup and local HTTP access to the latest tree. See the [method](docs/BENCHMARKS.md#method) for p95 times, screenshots and a separate historical Electron run.
+The compact response was smaller in all three apps. The compact command had a lower median time in GTK and Electron and a higher one in Qt. These figures include CLI startup and local HTTP access to the latest tree. See the [method](docs/BENCHMARKS.md#method) for p95 times, screenshots and a separate historical Electron run.
 
 ## Development
 

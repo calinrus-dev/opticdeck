@@ -100,13 +100,14 @@ sampling.
 
 ### Vassago development build
 
-The GTK and Qt workloads ran on 2026-12-17 on CachyOS x86-64, Intel Core i7-12700H, TigerVNC 1.16.2, AT-SPI2 2.62.2, GTK 3.24.52, Qt 6.12.1, Chromium 159.0.8154.58, Node.js 24.24.0 and Playwright 1.65.1. The [development binary](https://github.com/calinrus-dev/vassago/commit/7b2ff38c2de8fc71f9e8446ff2976c12fae58462) reported `0.5.0-dev` with SHA-256 `49213094e85b879563a570156b686262488c64877e368537400b9ecda6f4b89a`.
+The GTK, Qt and Electron workloads ran on 2026-12-17 on CachyOS x86-64, Intel Core i7-12700H, TigerVNC 1.16.2, AT-SPI2 2.62.2, GTK 3.24.52, Qt 6.12.1, Electron 43.8.9, Chromium 159.0.8154.58, Node.js 24.24.0 and Playwright 1.65.1. The [development binary](https://github.com/calinrus-dev/vassago/commit/7b2ff38c2de8fc71f9e8446ff2976c12fae58462) reported `0.5.0-dev` with SHA-256 `49213094e85b879563a570156b686262488c64877e368537400b9ecda6f4b89a`.
 
 ```sh
 node benchmarks/run.cjs gtk qt
+ELECTRON=/usr/bin/electron43 node benchmarks/run.cjs electron
 ```
 
-After five warmups each toolkit ran 30 rounds. GTK exposed seven nodes and Qt six. Both exposed three compact controls and no fallback regions. Both verified the resulting text, checked state and button result.
+After five warmups each toolkit ran 30 rounds. GTK exposed seven nodes, Qt six and Electron nineteen. All three exposed three compact controls and no fallback regions. Each run verified the resulting text, checked state and button result.
 
 | Toolkit | Acquisition | Median bytes | p95 bytes | Median ms | p95 ms |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -116,8 +117,11 @@ After five warmups each toolkit ran 30 rounds. GTK exposed seven nodes and Qt si
 | Qt 6 | Full tree JSON | 2,101 | 2,101 | 6.13 | 9.12 |
 | Qt 6 | Compact tree JSON | 398 | 398 | 6.88 | 8.67 |
 | Qt 6 | noVNC canvas PNG | 19,363 | 19,363 | 94.25 | 103.62 |
+| Electron 43 | Full tree JSON | 5,391 | 5,391 | 7.88 | 9.22 |
+| Electron 43 | Compact tree JSON | 377 | 377 | 7.75 | 9.85 |
+| Electron 43 | noVNC canvas PNG | 24,788 | 24,788 | 114.06 | 127.72 |
 
-Here the full tree includes recent activity while the compact command requests a snapshot without history. Both use a separate CLI process per sample. The compact response is smaller in both fixtures. The Qt compact command took longer at the median than the full tree. The timings depend on process startup and local load. The historical data below uses a different binary and software environment, so comparing the two tables cannot isolate a speed change.
+Here the full tree includes recent activity while the compact command requests a snapshot without history. Both use a separate CLI process per sample. The compact response is smaller in every fixture. The Qt compact command took longer at the median than the full tree. The timings depend on process startup and local load. The historical data below uses a different binary and software environment, so comparing the two tables cannot isolate a speed change.
 
 ### Recorded run
 
