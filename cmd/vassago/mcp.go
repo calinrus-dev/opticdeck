@@ -3,25 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strconv"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type sessionStartInput struct {
-	Width   int   `json:"width,omitempty" jsonschema:"virtual desktop width in pixels (320-8192); default 1280"`
-	Height  int   `json:"height,omitempty" jsonschema:"virtual desktop height in pixels (240-8192); default 800"`
-	Sound   *bool `json:"sound,omitempty" jsonschema:"enable subtle host audio cues on done/waiting/error; default true"`
-	Notify  *bool `json:"notify,omitempty" jsonschema:"enable non-intrusive host notifications (auto-suppressed during fullscreen); default true"`
+	Width  int   `json:"width,omitempty" jsonschema:"virtual desktop width in pixels (320-8192); default 1280"`
+	Height int   `json:"height,omitempty" jsonschema:"virtual desktop height in pixels (240-8192); default 800"`
+	Sound  *bool `json:"sound,omitempty" jsonschema:"enable subtle host audio cues on done/waiting/error; default true"`
+	Notify *bool `json:"notify,omitempty" jsonschema:"enable non-intrusive host notifications (auto-suppressed during fullscreen); default true"`
 }
 
 type launchInput struct {
@@ -93,7 +91,7 @@ func serveMCP(args []string) error {
 	if fs.NArg() != 0 {
 		return errors.New("mcp takes no positional arguments")
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "opticdeck", Version: version}, &mcp.ServerOptions{
+	s := mcp.NewServer(&mcp.Implementation{Name: "vassago", Version: version}, &mcp.ServerOptions{
 		Instructions: "Operate an isolated background virtual Linux desktop without stealing focus from the user's real desktop. Call status or session_start first. Launch apps with launch, inspect controls with observe (role/name first), wait for UI changes with wait, act with act (passing expect_name/expect_revision or expect_frame), and use capture when pixels matter. Keep the user informed via update_progress/notify (done/waiting/error emit subtle non-intrusive cues) and summarize work with report.",
 	})
 	read := func() (state, error) {
@@ -215,7 +213,7 @@ func serveMCP(args []string) error {
 					return nil, nil, ctx.Err()
 				case <-time.After(time.Duration(waitDur) * time.Millisecond):
 				}
-				_, _ = requestContext(ctx, st, "/api/tree?fresh=1", nil)
+				_, _ = requestContext(ctx, st, treePath(true, true), nil)
 			}
 			return textResult(string(raw)), nil, nil
 		})
@@ -247,10 +245,7 @@ func serveMCP(args []string) error {
 			if err != nil {
 				return nil, nil, err
 			}
-			path := "/api/tree"
-			if in.Fresh {
-				path += "?fresh=1"
-			}
+			path := treePath(in.Fresh, true)
 			raw, err := requestContext(ctx, st, path, nil)
 			if err != nil {
 				return nil, nil, err
@@ -318,31 +313,18 @@ func serveMCP(args []string) error {
 			if err != nil {
 				return nil, nil, err
 			}
-			res, err := localRequest(ctx, st, "/api/capture", in)
+			b, meta, err := readCapture(ctx, st, in)
 			if err != nil {
 				return nil, nil, err
-			}
-			defer res.Body.Close()
-			b, err := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
-			if err != nil {
-				return nil, nil, err
-			}
-			if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/jpeg" {
-				return nil, nil, fmt.Errorf("capture failed (HTTP %d): %s", res.StatusCode, b)
-			}
-			if len(b) > 2<<20 {
-				return nil, nil, errors.New("capture exceeded JPEG size limit")
 			}
 			caption := fmt.Sprintf("Grid %s, tile %s image pixels, native region %s. Actual capture times in milliseconds: %s. Read left to right, then down. For coordinates use the position inside the latest tile, scale to the native region, then add its origin.",
-				res.Header.Get("X-OpticDeck-Grid"), res.Header.Get("X-OpticDeck-Tile"), res.Header.Get("X-OpticDeck-Region"), res.Header.Get("X-OpticDeck-Frames"))
-			if guard := res.Header.Get("X-OpticDeck-Frame-Guard"); guard != "" {
+				meta.Grid, meta.Tile, meta.Region, meta.Frames)
+			if guard := meta.ExpectFrame; guard != "" {
 				caption += "\nexpect_frame: " + guard
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: caption}, &mcp.ImageContent{Data: b, MIMEType: "image/jpeg"}}}, nil, nil
 		})
 
-	// Suppress unused json import if needed.
-	_ = json.Valid
 	return s.Run(context.Background(), &mcp.StdioTransport{})
 }
 

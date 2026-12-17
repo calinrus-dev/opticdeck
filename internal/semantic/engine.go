@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/calinrus-dev/semadesk/internal/desktop"
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/desktop"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -180,18 +180,20 @@ func clean(s string, n int) string {
 	return s
 }
 
+var keyModifiers = strings.NewReplacer(
+	"<Control>", "Ctrl+", "<Ctrl>", "Ctrl+", "<Primary>", "Ctrl+",
+	"<Alt>", "Alt+", "<Shift>", "Shift+", "<Super>", "Super+", "<Meta>", "Super+",
+)
+
 // AT-SPI keybindings contain mnemonic;menu-sequence;accelerator. Expose one
 // directly usable chord rather than asking agents to execute the delimiter text.
 func keyBinding(s string) string {
-	parts := strings.Split(s, ";")
 	mnemonic := false
-	if len(parts) > 1 {
-		s = ""
-		if len(parts) > 2 {
-			s = parts[2]
-		}
+	if first, rest, ok := strings.Cut(s, ";"); ok {
+		_, accelerator, _ := strings.Cut(rest, ";")
+		s, _, _ = strings.Cut(accelerator, ";")
 		if s == "" {
-			s = parts[0]
+			s = first
 			mnemonic = true
 		}
 	}
@@ -199,8 +201,7 @@ func keyBinding(s string) string {
 	if s == "" || strings.Contains(s, ":") {
 		return ""
 	}
-	modifiers := strings.NewReplacer("<Control>", "Ctrl+", "<Ctrl>", "Ctrl+", "<Primary>", "Ctrl+", "<Alt>", "Alt+", "<Shift>", "Shift+", "<Super>", "Super+", "<Meta>", "Super+")
-	s = modifiers.Replace(s)
+	s = keyModifiers.Replace(s)
 	if strings.ContainsAny(s, "<>") {
 		return ""
 	}
@@ -438,7 +439,7 @@ func (e *Engine) Snapshot(ctx context.Context) ([]model.Node, error) {
 					// GTK4 on X11 reports (0, 0, W, H) for GetExtents(SCREEN) even when the
 					// X11 window is positioned elsewhere. Detect this at the toplevel boundary
 					// and resolve descendants via GetExtents(WINDOW) + X11 window origin.
-					if !q.windowRelative && ownsWindow(role) && ext.X == 0 && ext.Y == 0 && ext.Width > 0 && ext.Height > 0 {
+					if !q.windowRelative && ext.X == 0 && ext.Y == 0 && ext.Width > 0 && ext.Height > 0 && ownsWindow(role) {
 						needsFallback := !ok || (q.pid != 0 && w.PID != q.pid) || (w.Bounds.X != 0 || w.Bounds.Y != 0)
 						if needsFallback {
 							if fw, fok := matchWindowFallback(q.pid, readName(), int(ext.Width), int(ext.Height), windows); fok {

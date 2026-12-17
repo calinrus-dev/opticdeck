@@ -3,7 +3,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 
-window = Gtk.Window(title="OpticDeck benchmark · GTK")
+window = Gtk.Window(title="Vassago benchmark · GTK")
 window.set_default_size(640, 420)
 window.set_border_width(28)
 window.connect("destroy", Gtk.main_quit)

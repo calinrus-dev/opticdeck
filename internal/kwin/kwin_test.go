@@ -90,7 +90,7 @@ func TestInstallAndUninstallRulesOnTempConfig(t *testing.T) {
 	if !installed {
 		t.Fatal("expected rule to be installed")
 	}
-	if _, err := os.Stat(path + ".opticdeck.bak"); err != nil {
+	if _, err := os.Stat(path + ".vassago.bak"); err != nil {
 		t.Fatalf("expected backup file: %v", err)
 	}
 	if err := UninstallRules(t.Context(), env); err != nil {

@@ -1,12 +1,11 @@
 package server
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/desktop"
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/desktop"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 type windowManager interface {
@@ -70,21 +69,23 @@ func (s *Server) windowHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "window ID is required")
 		return
 	}
+	switch cmd.Action {
+	case "focus", "close", "maximize", "minimize", "restore", "move", "resize", "move_resize":
+	default:
+		writeError(w, http.StatusConflict, "action must be focus, close, maximize, minimize, restore, move, resize, or move_resize")
+		return
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	entry := model.ReportEntry{Kind: "window", Source: eventSource(r), Window: cmd.Window, Action: cmd.Action}
+	if s.rejectPaused(w, entry) {
+		return
+	}
 	wm, ok := s.desktop.(windowManager)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "window management unavailable")
 		return
 	}
-	s.gate.Lock()
-	defer s.gate.Unlock()
-	s.mu.Lock()
-	paused := s.control.Paused
-	s.mu.Unlock()
-	if paused {
-		writeError(w, http.StatusConflict, "agent actions are paused")
-		return
-	}
-
 	start := time.Now()
 	var err error
 	switch cmd.Action {
@@ -94,20 +95,16 @@ func (s *Server) windowHTTP(w http.ResponseWriter, r *http.Request) {
 		err = wm.CloseWindow(cmd.Window)
 	case "maximize", "minimize", "restore":
 		err = wm.SetWindowState(cmd.Window, cmd.Action)
-	case "move", "resize", "move_resize":
-		err = wm.MoveResizeWindow(cmd.Window, cmd.X, cmd.Y, cmd.Width, cmd.Height)
 	default:
-		err = errors.New("action must be focus, close, maximize, minimize, restore, move, resize, or move_resize")
+		err = wm.MoveResizeWindow(cmd.Window, cmd.X, cmd.Y, cmd.Width, cmd.Height)
 	}
-	dur := time.Since(start).Milliseconds()
+	entry.DurationMS = time.Since(start).Milliseconds()
+	entry.OK = err == nil
+	if err != nil {
+		entry.Error = "window operation failed"
+	}
 	s.mu.Lock()
-	s.recordEntryLocked(model.ReportEntry{
-		Kind:       "window",
-		Action:     cmd.Action,
-		OK:         err == nil,
-		DurationMS: dur,
-		Error:      safeWindowErr(err),
-	})
+	s.recordEntryLocked(entry)
 	s.mu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
@@ -118,11 +115,4 @@ func (s *Server) windowHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "window": cmd.Window, "action": cmd.Action})
-}
-
-func safeWindowErr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return "window operation failed"
 }

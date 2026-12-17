@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 type compactControl struct {

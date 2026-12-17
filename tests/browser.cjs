@@ -1,14 +1,15 @@
-// Real end-to-end test. First launch tests/fixture.ui in a running OpticDeck.
-// SEMADESK_STATE=/private/state/state.json node tests/browser.cjs
-// Alternatively set SEMADESK_URL to the complete session URL (including token).
+// Real end-to-end test. First launch tests/fixture.ui in a running Vassago.
+// VASSAGO_STATE=/private/state/state.json node tests/browser.cjs
+// Alternatively set VASSAGO_URL to the complete session URL (including token).
 // Requires development dependency `playwright` and a Chromium installation.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 function sessionURL() {
-  if (process.env.SEMADESK_URL) return process.env.SEMADESK_URL;
-  const state = JSON.parse(fs.readFileSync(process.env.SEMADESK_STATE || '/tmp/semadesk-integration-state/state.json', 'utf8'));
+  const session = process.env.VASSAGO_URL || process.env.SEMADESK_URL;
+  if (session) return session;
+  const state = JSON.parse(fs.readFileSync(process.env.VASSAGO_STATE || process.env.SEMADESK_STATE || '/tmp/semadesk-integration-state/state.json', 'utf8'));
   const url = new URL(state.url);
   if (state.token) url.searchParams.set('token', state.token);
   return url.href;
@@ -30,11 +31,11 @@ async function eventually(check, label, timeout = 12000) {
     headless: true,
     args: [
       '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-      ...(process.env.SEMADESK_TEST_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      ...((process.env.VASSAGO_TEST_NO_SANDBOX || process.env.SEMADESK_TEST_NO_SANDBOX) === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
     ],
   });
   try {
-    const context = await browser.newContext({ viewport: { width: 1600, height: 1100 } });
+    const context = await browser.newContext({ viewport: { width: 1680, height: 1080 } });
     const page = await context.newPage();
     const pageErrors = [];
     const websocketURLs = [];
@@ -56,6 +57,15 @@ async function eventually(check, label, timeout = 12000) {
     const statusReply = await context.request.post(api('/api/agent-status'), { headers, data: { phase: 'working', label: 'Checking the demo' } });
     assert.equal(statusReply.status(), 200);
     await page.getByText('Checking the demo', { exact: true }).waitFor();
+    const activity = page.getByRole('list', { name: 'Action log' });
+    await activity.getByText('Agent · working', { exact: true }).waitFor();
+    const size = await page.locator('#rfb-screen canvas').evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return { native: [el.width, el.height], displayed: [Math.round(rect.width), Math.round(rect.height)] };
+    });
+    if (size.native[0] === 1280 && size.native[1] === 800) {
+      assert.deepEqual(size.displayed, size.native, 'the benchmark viewport fits the default desktop at native scale');
+    }
     await page.getByRole('button', { name: 'Pause agent', exact: true }).click();
     await page.getByRole('button', { name: 'Resume agent', exact: true }).waitFor();
     const pausedAction = await context.request.post(api('/api/act'), { headers, data: { action: 'press_key', key: 'Escape' } });
@@ -79,6 +89,7 @@ async function eventually(check, label, timeout = 12000) {
     } });
     assert.equal(stale.status(), 409);
     assert.equal((await stale.json()).code, 'stale_observation');
+    await activity.getByText('Target changed', { exact: true }).waitFor();
     const fresh = await context.request.get(api('/api/tree?fresh=1'), { headers });
     assert.equal(fresh.status(), 200);
     assert.ok((await fresh.json()).nodes.some(node => node.id === checkboxNode.id));
@@ -89,12 +100,15 @@ async function eventually(check, label, timeout = 12000) {
     assert.equal(capture.headers()['x-opticdeck-grid'], '2x1');
     assert.equal(capture.headers()['x-opticdeck-region'], '(10,10) 200x120');
     assert.equal((await capture.body()).readUInt16BE(), 0xffd8);
+    await activity.getByRole('button', { name: /Locate recorded area for Screen capture/ }).click();
+    assert.deepEqual(await page.locator('#recorded-area').evaluate(el =>
+      [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight]), [10, 10, 200, 120]);
     await page.getByRole('button', { name: 'Capture contact sheet' }).click();
     const gridPreview = page.getByRole('dialog', { name: 'Contact sheet' });
     await gridPreview.getByRole('img').waitFor();
     await gridPreview.getByRole('button', { name: 'Close' }).click();
     const checkedBefore = (checkboxNode.states || []).includes('checked');
-    const value = 'OpticDeck · España 世界 🦊';
+    const value = 'Vassago · España 世界 🦊';
     await editor.fill(value);
     await eventually(async () => (await tree()).nodes.find(node => node.id === editorNode.id)?.value === value, 'EditableText UTF-8 native value');
     await checkbox.click();
@@ -109,6 +123,11 @@ async function eventually(check, label, timeout = 12000) {
     await page.locator('#clipboard').fill('');
     await page.getByRole('button', { name: 'Read from session', exact: true }).click();
     await eventually(async () => await page.locator('#clipboard').inputValue() === value, 'bidirectional UTF-8 clipboard');
+    assert.equal((await activity.innerText()).includes(value), false, 'edited values and clipboard contents stay out of activity');
+    await page.reload();
+    await page.getByRole('button', { name: 'Resume agent', exact: true }).waitFor();
+    await activity.getByText('Controller disconnected · Agent paused', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Take control', exact: true }).click();
     await page.getByRole('button', { name: 'Return control to agent', exact: true }).click();
     await page.getByRole('button', { name: 'Take control', exact: true }).waitFor();
     assert.equal(await page.locator('#clipboard').isDisabled(), true);
@@ -117,11 +136,12 @@ async function eventually(check, label, timeout = 12000) {
     await checkbox.click();
     await eventually(async () => ((await tree()).nodes.find(node => node.id === checkboxNode.id)?.states || []).includes('checked') === checkedBefore, 'checkbox restoration');
     assert.deepEqual(pageErrors, [], 'browser modules must run without uncaught errors');
-    if (process.env.SEMADESK_SCREENSHOT) {
+    const screenshot = process.env.VASSAGO_SCREENSHOT || process.env.SEMADESK_SCREENSHOT;
+    if (screenshot) {
       await page.locator('#hitboxes').check();
-      await page.screenshot({ path: process.env.SEMADESK_SCREENSHOT, fullPage: true });
+      await page.screenshot({ path: screenshot, fullPage: true });
     }
-    console.log('PASS real browser: noVNC, AT-SPI, stale target guard, capture, pause/reconnect, agent status, Unicode editing, takeover, clipboard');
+    console.log('PASS real browser: noVNC, AT-SPI, stale target guard, capture location, pause/reconnect, agent status, Unicode editing, takeover, clipboard');
   } finally {
     await browser.close();
   }

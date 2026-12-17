@@ -13,7 +13,7 @@ import (
 
 func TestHotkeyActivationIsScopedAndStopDoesNotWaitForPause(t *testing.T) {
 	const owner = ":1.20"
-	const session = dbus.ObjectPath("/org/freedesktop/portal/desktop/session/1_21/opticdeck_hotkeys")
+	const session = dbus.ObjectPath("/org/freedesktop/portal/desktop/session/1_21/vassago_hotkeys")
 	pauseRequest := make(chan bool, 4)
 	stopRequest := make(chan struct{}, 1)
 	finishPause := make(chan struct{})

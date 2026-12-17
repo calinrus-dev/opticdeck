@@ -41,4 +41,4 @@ case "${ID:-} ${ID_LIKE:-}" in
         ;;
 esac
 
-echo "Runtime dependencies installed. With Go >=1.23 and make available, run: make install"
+echo "Runtime dependencies installed. With Go >=1.25 and make available, run: make install"

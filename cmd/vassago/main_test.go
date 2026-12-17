@@ -73,3 +73,21 @@ func TestGuardianCleanupRejectsUnrelatedDirectories(t *testing.T) {
 		t.Fatal("private runtime was not cleaned")
 	}
 }
+
+func TestCueEnvironmentKeepsLegacyFallback(t *testing.T) {
+	t.Setenv("OPTICDECK_SOUND", "off")
+	t.Setenv("OPTICDECK_NOTIFY", "0")
+	t.Setenv("VASSAGO_SOUND", "on")
+	t.Setenv("VASSAGO_NOTIFY", "OFF")
+	opts, err := options(nil)
+	if err != nil || opts.noSound || !opts.noNotify {
+		t.Fatal("new variables should take precedence", err)
+	}
+	if err = os.Unsetenv("VASSAGO_SOUND"); err != nil {
+		t.Fatal(err)
+	}
+	opts, err = options(nil)
+	if err != nil || !opts.noSound {
+		t.Fatal("lost legacy cue preferences", err)
+	}
+}

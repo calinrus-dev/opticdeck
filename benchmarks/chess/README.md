@@ -1,6 +1,6 @@
 # Board Lab
 
-A local browser chess game for exercising OpticDeck. You play White against
+A local browser chess game for exercising Vassago. You play White against
 a two-ply machine opponent. [chess.js](https://github.com/jhlywa/chess.js/tree/v1.4.0)
 validates moves and decides game outcomes. Its source is loaded locally and the
 game server binds to loopback.
@@ -19,10 +19,10 @@ the printed URL in place of `http://127.0.0.1:PORT/`.
 ```sh
 make build
 session=$(mktemp -d)
-bin/opticdeck start --state-dir "$session"
-bin/opticdeck launch --state-dir "$session" --toolkit electron -- \
+bin/vassago start --state-dir "$session" >/dev/null
+bin/vassago launch --state-dir "$session" --toolkit electron -- \
   chromium --no-first-run http://127.0.0.1:PORT/
-bin/opticdeck tree --state-dir "$session" --compact --match 'e2 white pawn'
+bin/vassago tree --state-dir "$session" --compact --match 'e2 white pawn'
 ```
 
 Each square is a button whose accessible name identifies its coordinate and
@@ -37,4 +37,4 @@ The default position is a standard chess game. For a short check, select
 shows `Kg6`, `Kg8`, and `Qd8#`.
 
 When finished, stop the temporary session with
-`bin/opticdeck stop --state-dir "$session"`, then stop the HTTP server.
+`bin/vassago stop --state-dir "$session"`, then stop the HTTP server.

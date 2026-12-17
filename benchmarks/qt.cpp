@@ -10,7 +10,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
     QWidget window;
-    window.setWindowTitle("OpticDeck benchmark · Qt");
+    window.setWindowTitle("Vassago benchmark · Qt");
     window.resize(640, 420);
 
     auto* layout = new QVBoxLayout(&window);

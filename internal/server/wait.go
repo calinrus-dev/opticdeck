@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 func (s *Server) waitHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,8 @@ func (s *Server) waitHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-deadline.C:
 			s.refresh()
 			s.mu.Lock()
-			snap := s.snapshotLocked()
+			snap := s.snapshot
+			snap.Control = s.control
 			s.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":         true,
@@ -63,7 +64,8 @@ func (s *Server) waitHTTP(w http.ResponseWriter, r *http.Request) {
 
 	check := func() (bool, model.Snapshot, []model.WindowInfo) {
 		s.mu.Lock()
-		snap := s.snapshotLocked()
+		snap := s.snapshot
+		snap.Control = s.control
 		s.mu.Unlock()
 		var wins []model.WindowInfo
 		if winQuery != "" {

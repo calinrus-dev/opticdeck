@@ -7,8 +7,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
-	"github.com/calinrus-dev/semadesk/internal/notify"
+	"github.com/calinrus-dev/vassago/internal/model"
+	"github.com/calinrus-dev/vassago/internal/notify"
 )
 
 func (s *Server) pauseHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +37,11 @@ func (s *Server) pauseHTTP(w http.ResponseWriter, r *http.Request) {
 			s.actionCancel()
 		}
 		s.broadcastLocked(map[string]any{"type": "control", "control": s.control})
+		action := "resume"
+		if s.control.Paused {
+			action = "pause"
+		}
+		s.recordEntryLocked(model.ReportEntry{Kind: "control", Source: eventSource(r), Action: action, OK: true})
 	}
 	control := s.control
 	s.mu.Unlock()
@@ -74,14 +79,15 @@ func (s *Server) agentStatusHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.agentStatus = status
 	s.lastActivity = time.Now().UTC()
+	s.broadcastLocked(map[string]any{"type": "agent_status", "status": status})
 	s.recordEntryLocked(model.ReportEntry{
 		Kind:   "phase",
+		Source: eventSource(r),
 		Action: body.Phase,
 		Detail: label,
 		OK:     body.Phase != "error",
 	})
 	n := s.notifier
-	s.broadcastLocked(map[string]any{"type": "agent_status", "status": status})
 	s.mu.Unlock()
 
 	shouldCue := body.Phase == "done" || body.Phase == "waiting" || body.Phase == "error"
@@ -91,7 +97,7 @@ func (s *Server) agentStatusHTTP(w http.ResponseWriter, r *http.Request) {
 		shouldCue = false
 	}
 	if n != nil && shouldCue {
-		title := "OpticDeck · " + strings.ToUpper(body.Phase[:1]) + body.Phase[1:]
+		title := "Vassago · " + strings.ToUpper(body.Phase[:1]) + body.Phase[1:]
 		n.Dispatch(r.Context(), notify.Event{
 			Kind:  body.Phase,
 			Title: title,

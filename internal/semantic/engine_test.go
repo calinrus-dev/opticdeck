@@ -6,9 +6,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/calinrus-dev/vassago/internal/desktop"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/godbus/dbus/v5"
-	"github.com/calinrus-dev/semadesk/internal/desktop"
-	"github.com/calinrus-dev/semadesk/internal/model"
 )
 
 func TestOcclusionNeverReturnsForegroundPixels(t *testing.T) {
@@ -32,7 +32,7 @@ func TestSubtractConservesVisibleArea(t *testing.T) {
 	a := model.Rect{X: 10, Y: 10, Width: 100, Height: 80}
 	for _, b := range []model.Rect{{X: 30, Y: 20, Width: 20, Height: 20}, {Width: 1000, Height: 1000}, {X: 500, Y: 500, Width: 1, Height: 1}, {X: 5, Y: 5, Width: 25, Height: 25}} {
 		var total int64
-		parts := subtract(a, b)
+		parts := appendVisible(nil, a, b)
 		for i, p := range parts {
 			total += area(p)
 			if area(intersect(p, b)) != 0 {
@@ -134,14 +134,14 @@ func TestStatesCross32BitBoundaryAndDoNotConfusePressedWithSelected(t *testing.T
 		t.Fatal("empty states set")
 	}
 	// GTK4 active widget sets SENSITIVE (24) without ENABLED (8).
-	gtk4Active := stateNames([]uint32{1 << 24 | 1 << 25 | 1 << 30})
+	gtk4Active := stateNames([]uint32{1<<24 | 1<<25 | 1<<30})
 	for _, n := range gtk4Active {
 		if n == "disabled" {
 			t.Fatalf("GTK4 sensitive widget marked disabled: %v", gtk4Active)
 		}
 	}
 	// Disabled widget has neither ENABLED (8) nor SENSITIVE (24).
-	disabled := stateNames([]uint32{1 << 25 | 1 << 30})
+	disabled := stateNames([]uint32{1<<25 | 1<<30})
 	foundDisabled := false
 	for _, n := range disabled {
 		if n == "disabled" {
@@ -212,7 +212,17 @@ func TestGTK4WindowFallbackMatchesByPIDAndDimensions(t *testing.T) {
 }
 
 func TestKeyBindingsAreExecutableChords(t *testing.T) {
-	for source, want := range map[string]string{"N;Alt+F:N;Ctrl+N": "Ctrl+N", "f;;": "Alt+f", "<Control><Shift>s": "Ctrl+Shift+s", ";;": "", ";Alt+F:N;": "", "<Alt>o;;": "Alt+o"} {
+	for source, want := range map[string]string{
+		"N;Alt+F:N;Ctrl+N":      "Ctrl+N",
+		"f;;":                   "Alt+f",
+		"<Control><Shift>s":     "Ctrl+Shift+s",
+		";;":                    "",
+		";Alt+F:N;":             "",
+		"<Alt>o;;":              "Alt+o",
+		"ñ;Alt+M":               "Alt+ñ",
+		"s;;<Primary>s;ignored": "Ctrl+s",
+		"s;;<Unknown>s":         "",
+	} {
 		if got := keyBinding(source); got != want {
 			t.Fatalf("%q: got %q want %q", source, got, want)
 		}

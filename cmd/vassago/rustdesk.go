@@ -33,9 +33,13 @@ func launchRustDesk(args []string) error {
 			}
 			data = filepath.Join(home, ".local", "share")
 		}
-		binary := filepath.Join(data, "opticdeck", "RustDesk.AppImage")
+		binary := filepath.Join(data, "vassago", "RustDesk.AppImage")
 		if _, err = exec.LookPath(binary); err != nil {
-			return errors.New("install RustDesk or place its official executable AppImage at " + binary)
+			legacy := filepath.Join(data, "opticdeck", "RustDesk.AppImage")
+			if _, err = exec.LookPath(legacy); err != nil {
+				return errors.New("install RustDesk or place its official executable AppImage at " + binary)
+			}
+			binary = legacy
 		}
 		argv = []string{binary, "--appimage-extract-and-run", "--no-server"}
 	}

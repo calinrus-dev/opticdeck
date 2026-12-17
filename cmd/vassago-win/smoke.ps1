@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 if ($Fixture) {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $window = [Windows.Window]::new()
-    $window.Title = 'OpticDeck smoke fixture'
+    $window.Title = 'Vassago smoke fixture'
     $window.Width = 340
     $window.Height = 155
     $window.Topmost = $true
@@ -20,15 +20,15 @@ if ($Fixture) {
     $button = [Windows.Controls.Button]::new()
     $button.Content = 'Run smoke test'
     $button.Height = 28
-    [Windows.Automation.AutomationProperties]::SetAutomationId($button, 'OpticDeckSmokeButton')
-    $button.Add_Click({ $window.Title = 'OpticDeck smoke invoked' })
+    [Windows.Automation.AutomationProperties]::SetAutomationId($button, 'VassagoSmokeButton')
+    $button.Add_Click({ $window.Title = 'Vassago smoke invoked' })
     [void] $layout.Children.Add($button)
 
     $password = [Windows.Controls.PasswordBox]::new()
-    $password.Password = 'opticdeck-fixture-masked-text'
+    $password.Password = 'vassago-fixture-masked-text'
     $password.Height = 24
     $password.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
-    [Windows.Automation.AutomationProperties]::SetName($password, 'OpticDeck smoke password label')
+    [Windows.Automation.AutomationProperties]::SetName($password, 'Vassago smoke password label')
     [void] $layout.Children.Add($password)
     $window.Content = $layout
     [void] $window.ShowDialog()
@@ -39,17 +39,17 @@ $engine = (Get-Process -Id $PID).Path
 $fixtureProcess = Start-Process -FilePath $engine -ArgumentList @(
     '-NoProfile', '-NonInteractive', '-STA', '-File', ('"{0}"' -f $PSCommandPath), '-Fixture'
 ) -PassThru
-$helper = Join-Path $PSScriptRoot 'opticdeck-win.ps1'
+$helper = Join-Path $PSScriptRoot 'vassago-win.ps1'
 
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
         $fixtureProcess.Refresh()
         if ($fixtureProcess.HasExited) { throw 'The Windows fixture exited before opening a window.' }
-        if ($fixtureProcess.MainWindowTitle -eq 'OpticDeck smoke fixture') { break }
+        if ($fixtureProcess.MainWindowTitle -eq 'Vassago smoke fixture') { break }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($fixtureProcess.MainWindowTitle -ne 'OpticDeck smoke fixture') { throw 'The fixture window did not appear.' }
+    if ($fixtureProcess.MainWindowTitle -ne 'Vassago smoke fixture') { throw 'The fixture window did not appear.' }
 
     $limitedJson = & $engine -NoProfile -NonInteractive -MTA -File $helper -ProcessId $fixtureProcess.Id -MaxNodes 1
     if ($LASTEXITCODE -ne 0) { throw 'Bounded inspection failed.' }
@@ -61,7 +61,7 @@ try {
         $json = & $engine -NoProfile -NonInteractive -MTA -File $helper -ProcessId $fixtureProcess.Id
         if ($LASTEXITCODE -ne 0) { throw 'Inspection failed.' }
         $inspection = $json | ConvertFrom-Json
-        $button = @($inspection.nodes | Where-Object { $_.automation_id -ceq 'OpticDeckSmokeButton' })
+        $button = @($inspection.nodes | Where-Object { $_.automation_id -ceq 'VassagoSmokeButton' })
         if ($button.Count -eq 1 -and $button[0].can_invoke) { break }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -70,7 +70,7 @@ try {
         throw 'The fixture button was not discoverable and invokable.'
     }
     $protected = @($inspection.nodes | Where-Object { $_.protected })
-    if ($protected.Count -ne 1 -or $json -match 'opticdeck-fixture-masked-text|OpticDeck smoke password label') {
+    if ($protected.Count -ne 1 -or $json -match 'vassago-fixture-masked-text|Vassago smoke password label') {
         Write-Host "Synthetic fixture inspection: $json"
         throw 'The fixture password control was not redacted.'
     }
@@ -81,10 +81,10 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
     do {
         $fixtureProcess.Refresh()
-        if ($fixtureProcess.MainWindowTitle -eq 'OpticDeck smoke invoked') { break }
+        if ($fixtureProcess.MainWindowTitle -eq 'Vassago smoke invoked') { break }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($fixtureProcess.MainWindowTitle -ne 'OpticDeck smoke invoked') { throw 'The fixture click did not take effect.' }
+    if ($fixtureProcess.MainWindowTitle -ne 'Vassago smoke invoked') { throw 'The fixture click did not take effect.' }
     Write-Output 'PASS Windows UI Automation: scoped inspection, scan cap, password masking, and native invocation.'
 } finally {
     if (!$fixtureProcess.HasExited) {

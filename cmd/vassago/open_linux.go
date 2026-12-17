@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -22,7 +21,7 @@ func openViewer(args []string) error {
 	}
 	opener, err := exec.LookPath("xdg-open")
 	if err != nil {
-		return errors.New("xdg-open is required to open the viewer; install xdg-utils or use opticdeck start")
+		return errors.New("xdg-open is required to open the viewer; install xdg-utils or use vassago start")
 	}
 	s, err := readState(*dir)
 	if err == nil {
@@ -43,7 +42,6 @@ func openViewer(args []string) error {
 			cmd := exec.Command(kstart, "--iconify", "--", opener, viewer)
 			cmd.Stderr = os.Stderr
 			if err := cmd.Run(); err == nil {
-				fmt.Fprintln(os.Stdout, viewer)
 				return nil
 			}
 		}

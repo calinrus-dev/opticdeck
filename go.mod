@@ -1,4 +1,4 @@
-module github.com/calinrus-dev/semadesk
+module github.com/calinrus-dev/vassago
 
 go 1.25.0
 

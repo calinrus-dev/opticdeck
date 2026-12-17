@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 type frameSampler interface {
@@ -153,6 +153,8 @@ func (s *Server) captureHTTP(w http.ResponseWriter, r *http.Request) {
 	s.capturesTotal++
 	s.recordEntryLocked(model.ReportEntry{
 		Kind:       "capture",
+		Source:     eventSource(r),
+		Bounds:     &model.Rect{X: input.X, Y: input.Y, Width: input.Width, Height: input.Height},
 		Action:     "capture",
 		Detail:     fmt.Sprintf("%d frame(s) %dx%d", input.Frames, area.Dx(), area.Dy()),
 		OK:         true,

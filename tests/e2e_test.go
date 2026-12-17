@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 type instance struct {
@@ -40,8 +40,7 @@ func startInstance(t *testing.T) *instance {
 	i := &instance{bin: bin, dir: filepath.Join(t.TempDir(), "session")}
 	out, err := exec.Command(bin, "start", "--state-dir", i.dir, "--width", "1000", "--height", "700").CombinedOutput()
 	if err != nil {
-		log, _ := os.ReadFile(filepath.Join(i.dir, "daemon.log"))
-		t.Fatalf("start: %v %s\n%s", err, out, log)
+		t.Fatalf("start: %v", err)
 	}
 	var state struct {
 		PID   int    `json:"pid"`
@@ -49,7 +48,7 @@ func startInstance(t *testing.T) *instance {
 		Token string `json:"token"`
 	}
 	if err = json.Unmarshal(out, &state); err != nil {
-		t.Fatalf("start JSON: %v %s", err, out)
+		t.Fatalf("start JSON: %v", err)
 	}
 	i.pid, i.token = state.PID, state.Token
 	i.url = strings.Split(state.URL, "/?")[0]
@@ -191,7 +190,7 @@ func TestEndToEndGTK(t *testing.T) {
 		}
 	}
 	// An opaque X11 application is still explicitly discoverable as a region.
-	if out, err := exec.Command(i.bin, "launch", "--state-dir", i.dir, "--", "xmessage", "-fn", "fixed", "-name", "SemaDesk opaque fixture", "-buttons", "OK", "Opaque fixture").CombinedOutput(); err != nil {
+	if out, err := exec.Command(i.bin, "launch", "--state-dir", i.dir, "--", "xmessage", "-fn", "fixed", "-name", "Vassago opaque fixture", "-buttons", "OK", "Opaque fixture").CombinedOutput(); err != nil {
 		t.Fatalf("launch X11: %v %s", err, out)
 	}
 	i.awaitTree(t, func(s model.Snapshot) bool {
@@ -328,4 +327,49 @@ func TestGuardianAfterSIGKILL(t *testing.T) {
 		t.Fatalf("invalid restart response: %s", out)
 	}
 	t.Log(fmt.Sprintf("guardian cleaned group %d and restart succeeded", i.pid))
+}
+
+func TestCLIPrivateCaptureAndStatus(t *testing.T) {
+	i := startInstance(t)
+	status, err := exec.Command(i.bin, "status", "--state-dir", i.dir).Output()
+	var info struct {
+		Running bool
+		URL     string
+	}
+	if err != nil || json.Unmarshal(status, &info) != nil || !info.Running || info.URL != "" || bytes.Contains(status, []byte(i.token)) {
+		t.Fatal("expected a running session without a URL or token")
+	}
+	path := filepath.Join(t.TempDir(), "area.jpg")
+	capture := func(args ...string) ([]byte, error) {
+		return exec.Command(i.bin, append([]string{"capture", "--state-dir", i.dir, "--output", path}, args...)...).Output()
+	}
+	if _, err = capture("--width", "99999", "--height", "10"); err == nil {
+		t.Fatal("invalid crop succeeded")
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("failed capture left a file")
+	}
+	raw, err := capture("--width", "100", "--height", "50")
+	var meta struct {
+		Guard        string `json:"expect_frame"`
+		Grid, Region string
+	}
+	if err != nil || json.Unmarshal(raw, &meta) != nil || meta.Guard == "" || meta.Grid != "1x1" || meta.Region != "(0,0) 100x50" {
+		t.Fatal("invalid single-frame metadata", err)
+	}
+	img, err := os.ReadFile(path)
+	file, statErr := os.Stat(path)
+	if err != nil || statErr != nil || file.Mode().Perm() != 0600 || !bytes.HasPrefix(img, []byte{0xff, 0xd8}) {
+		t.Fatal("expected private JPEG")
+	}
+	if _, err = capture(); err == nil {
+		t.Fatal("existing file overwritten")
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = capture("--frames", "2", "--interval-ms", "100")
+	if err != nil || bytes.Contains(raw, []byte("expect_frame")) || !bytes.Contains(raw, []byte("2x1")) {
+		t.Fatal("unexpected multi-frame metadata", err)
+	}
 }

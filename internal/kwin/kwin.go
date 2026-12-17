@@ -1,5 +1,5 @@
 // Package kwin provides read-only KDE/KWin discovery and opt-in non-intrusive
-// window rules so OpticDeck never steals focus from games or full-screen media.
+// window rules so Vassago never steals focus from games or full-screen media.
 package kwin
 
 import (
@@ -78,19 +78,19 @@ type VirtualDesktop struct {
 }
 
 type Status struct {
-	Available             bool             `json:"available"`
-	ActiveOutput          string           `json:"active_output,omitempty"`
-	MonitorScale          float64          `json:"monitor_scale,omitempty"`
-	CurrentDesktopID      string           `json:"current_desktop_id,omitempty"`
-	CurrentDesktopName    string           `json:"current_desktop_name,omitempty"`
-	Desktops              []VirtualDesktop `json:"desktops,omitempty"`
-	NotificationsInhibited bool            `json:"notifications_inhibited"`
-	RulesInstalled        bool             `json:"rules_installed"`
-	RulesDesktop          string           `json:"rules_desktop,omitempty"`
-	RulesPath             string           `json:"rules_path,omitempty"`
+	Available              bool             `json:"available"`
+	ActiveOutput           string           `json:"active_output,omitempty"`
+	MonitorScale           float64          `json:"monitor_scale,omitempty"`
+	CurrentDesktopID       string           `json:"current_desktop_id,omitempty"`
+	CurrentDesktopName     string           `json:"current_desktop_name,omitempty"`
+	Desktops               []VirtualDesktop `json:"desktops,omitempty"`
+	NotificationsInhibited bool             `json:"notifications_inhibited"`
+	RulesInstalled         bool             `json:"rules_installed"`
+	RulesDesktop           string           `json:"rules_desktop,omitempty"`
+	RulesPath              string           `json:"rules_path,omitempty"`
 }
 
-// Query inspects the running KWin session and OpticDeck's KWin rule state.
+// Query inspects the running KWin session and Vassago's KWin rule state.
 func Query(ctx context.Context, env HostEnv) Status {
 	st := Status{RulesPath: env.rulesPath()}
 	st.RulesInstalled, st.RulesDesktop = readInstalledRule(st.RulesPath)
@@ -258,7 +258,7 @@ func hostCommandEnv(env HostEnv) []string {
 	return out
 }
 
-// InstallRules installs or updates OpticDeck's focus-stealing-prevention rule
+// InstallRules installs or updates Vassago's focus-stealing-prevention rule
 // in ~/.config/kwinrulesrc without modifying any other KWin rules, then reloads KWin.
 // desktopTarget may be empty, "auto" (prefers a desktop named Dev/Work), a desktop
 // name, a 1-based desktop number, or a desktop UUID.
@@ -278,7 +278,7 @@ func InstallRules(ctx context.Context, env HostEnv, desktopTarget string) (strin
 	existing := ""
 	if b, err := os.ReadFile(path); err == nil {
 		existing = string(b)
-		backup := path + ".opticdeck.bak"
+		backup := path + ".vassago.bak"
 		if _, statErr := os.Stat(backup); errors.Is(statErr, os.ErrNotExist) {
 			_ = os.WriteFile(backup, b, 0600)
 		}
@@ -306,7 +306,7 @@ func InstallRules(ctx context.Context, env HostEnv, desktopTarget string) (strin
 	return resolvedDesktop, nil
 }
 
-// UninstallRules removes only OpticDeck's KWin rule and reloads KWin.
+// UninstallRules removes only Vassago's KWin rule and reloads KWin.
 func UninstallRules(ctx context.Context, env HostEnv) error {
 	path := env.rulesPath()
 	b, err := os.ReadFile(path)
@@ -483,10 +483,10 @@ func upsertRuleContent(content, desktopID string) string {
 		}
 	}
 	ruleLines := []string{
-		"Description=OpticDeck · Background viewer (no focus stealing)",
+		"Description=Vassago · Background viewer (no focus stealing)",
 		"fsplevel=4",
 		"fsplevelrule=2",
-		`title=^OpticDeck(\b| ·| Host View)`,
+		`title=^(Vassago|OpticDeck)(\b| ·| Host View)`,
 		"titlematch=3",
 		"types=1",
 	}

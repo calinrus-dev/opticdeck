@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>OpticDeck · Virtual Linux desktop</title>
+  <title>Vassago · Virtual Linux desktop</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/contact-sheet.css">
 </head>
 <body>
   <header>
-    <div class="brand"><span class="mark" aria-hidden="true">O</span><div><strong>OpticDeck</strong><span class="caption">Virtual Linux desktop</span></div></div>
+    <div class="brand"><span class="mark" aria-hidden="true">V</span><div><strong>Vassago</strong><span class="caption">Virtual Linux desktop</span></div></div>
     <span id="connection" class="status" role="status">Connecting…</span>
     <div class="viewer-controls">
       <label class="debug-toggle"><input id="hitboxes" type="checkbox"> Show hitboxes</label>
@@ -29,23 +29,28 @@
         <button id="capture-contact-sheet" type="button" aria-haspopup="dialog" disabled>Capture contact sheet</button>
         <span id="contact-sheet-status" role="status"></span>
       </div>
-      <div id="agent-status" class="agent-status" role="status">
-        <span class="agent-caption">Agent status</span>
-        <strong id="agent-phase">No update yet</strong>
-        <span id="agent-label" hidden></span>
-      </div>
-      <div id="latest-action" class="latest-action" hidden>
-        <span class="latest-caption">Latest action</span>
-        <span id="latest-action-text"></span>
+      <div class="session-status">
+        <div id="agent-status" class="agent-status" role="status">
+          <span class="agent-caption">Agent status</span>
+          <strong id="agent-phase">No update yet</strong>
+          <span id="agent-label" hidden></span>
+        </div>
+        <div id="latest-action" class="latest-action" hidden>
+          <span class="latest-caption">Latest event</span>
+          <span id="latest-action-text"></span>
+        </div>
       </div>
       <div id="viewport">
         <div id="scaled-frame">
           <div id="stage">
             <div id="rfb-screen" aria-hidden="true"></div>
             <div id="semantic-overlay" aria-label="Native applications" role="region"></div>
+            <div id="live-point" aria-hidden="true" hidden></div>
+            <div id="recorded-area" aria-hidden="true" hidden></div>
           </div>
         </div>
       </div>
+      <p id="recorded-caption" role="status" hidden></p>
       <p id="desktop-notice">Take control to pause the agent and use your mouse and keyboard in the virtual desktop.</p>
       <div id="error" role="alert" hidden></div>
     </section>
@@ -55,8 +60,25 @@
         <button id="open-report" type="button" class="small-button" aria-haspopup="dialog" disabled>Report</button>
       </div>
       <p id="report-summary" class="report-summary" hidden></p>
+      <div class="activity-tools">
+        <select id="activity-filter" aria-label="Filter activity" aria-controls="action-log">
+          <option value="all">All events</option>
+          <option value="failed">Failures</option>
+          <option value="api">API only</option>
+          <option value="viewer">Viewer only</option>
+          <option value="action">Actions</option>
+          <option value="capture">Captures</option>
+          <option value="window">Windows</option>
+          <option value="launch">App launches</option>
+          <option value="control">Control changes</option>
+          <option value="phase">Agent status</option>
+          <option value="notify">Notifications</option>
+        </select>
+        <label><input id="activity-follow" type="checkbox" checked aria-controls="action-log"> Follow latest</label>
+      </div>
+      <p id="activity-gap" role="status" hidden></p>
       <p id="activity-empty" class="activity-empty">No actions yet.</p>
-      <ol id="action-log" aria-label="Action log" aria-live="polite" aria-relevant="additions"></ol>
+      <ol id="action-log" aria-label="Action log" aria-live="polite" aria-relevant="additions" tabindex="0"></ol>
       <section class="clipboard-panel" aria-labelledby="clipboard-heading">
         <h2 id="clipboard-heading">Session clipboard</h2>
         <label for="clipboard">Text</label>
@@ -94,10 +116,11 @@
         <h2 id="report-heading">Session report</h2>
         <button type="submit" autofocus>Close</button>
       </div>
-      <pre id="report-markdown" class="report-markdown">Loading report…</pre>
+      <p class="help">Reports can include window titles and labels. Review them before sharing.</p>
+      <pre id="report-markdown" class="report-markdown" tabindex="0">Loading report…</pre>
       <div class="dialog-actions">
-        <button id="copy-report" type="button">Copy Markdown</button>
-        <a id="download-report" class="link-button" download="opticdeck-report.md">Download .md</a>
+        <button id="copy-report" type="button" disabled>Copy Markdown</button>
+        <a id="download-report" class="link-button" download="vassago-report.md" hidden>Download .md</a>
       </div>
     </form>
   </dialog>

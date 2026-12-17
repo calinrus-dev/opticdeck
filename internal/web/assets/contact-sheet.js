@@ -149,7 +149,7 @@ export function mountContactSheet(getCanvas) {
       image.alt = `Contact sheet with ${frames.length} sequential desktop frames and elapsed time labels.`;
       detail.textContent = `${frames.length} frames across ${(sampleMs / 1000).toFixed(2)} s · ${width} × ${height} JPEG`;
       download.href = previewURL;
-      download.download = `opticdeck-contact-sheet-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+      download.download = `vassago-contact-sheet-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
       status.textContent = 'Contact sheet ready';
       if (!document.querySelector('dialog[open]')) dialog.showModal();
     } catch (error) {

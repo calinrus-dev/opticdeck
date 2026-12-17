@@ -1,4 +1,4 @@
-// OpticDeck provides a private virtual desktop and an opt-in Wayland viewer.
+// Vassago provides a private virtual desktop and an opt-in Wayland viewer.
 package main
 
 import (
@@ -23,16 +23,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/desktop"
-	"github.com/calinrus-dev/semadesk/internal/kwin"
-	"github.com/calinrus-dev/semadesk/internal/model"
-	"github.com/calinrus-dev/semadesk/internal/notify"
-	"github.com/calinrus-dev/semadesk/internal/semantic"
-	"github.com/calinrus-dev/semadesk/internal/server"
-	"github.com/calinrus-dev/semadesk/internal/session"
+	"github.com/calinrus-dev/vassago/internal/desktop"
+	"github.com/calinrus-dev/vassago/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/model"
+	"github.com/calinrus-dev/vassago/internal/notify"
+	"github.com/calinrus-dev/vassago/internal/semantic"
+	"github.com/calinrus-dev/vassago/internal/server"
+	"github.com/calinrus-dev/vassago/internal/session"
 )
 
-var version = "0.4.0"
+var version = "0.5.0-dev"
 
 type state struct {
 	PID        int       `json:"pid"`
@@ -97,11 +97,16 @@ func secureFile(path string, flags int) (*os.File, error) {
 	return f, nil
 }
 
-func options(args []string) (startOptions, error) {
-	o := startOptions{
-		noSound:  strings.EqualFold(os.Getenv("OPTICDECK_SOUND"), "off") || os.Getenv("OPTICDECK_SOUND") == "0",
-		noNotify: strings.EqualFold(os.Getenv("OPTICDECK_NOTIFY"), "off") || os.Getenv("OPTICDECK_NOTIFY") == "0",
+func disabledByEnv(setting string) bool {
+	value, set := os.LookupEnv("VASSAGO_" + setting)
+	if !set {
+		value = os.Getenv("OPTICDECK_" + setting)
 	}
+	return strings.EqualFold(value, "off") || value == "0"
+}
+
+func options(args []string) (startOptions, error) {
+	o := startOptions{noSound: disabledByEnv("SOUND"), noNotify: disabledByEnv("NOTIFY")}
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
 	fs.StringVar(&o.dir, "state-dir", defaultDir(), "private state directory")
 	fs.IntVar(&o.width, "width", 1280, "framebuffer width")
@@ -491,7 +496,7 @@ func serve(args []string) (retErr error) {
 	}
 	ready.Close()
 	ready = nil
-	log.Printf("OpticDeck %s running on %s, display %s", version, st.URL, st.Display)
+	log.Printf("Vassago %s running on %s, display %s", version, st.URL, st.Display)
 	select {
 	case <-ctx.Done():
 		return nil
@@ -505,6 +510,19 @@ func serve(args []string) (retErr error) {
 			return nil
 		}
 		return err
+	}
+}
+
+func treePath(fresh, compact bool) string {
+	switch {
+	case fresh && compact:
+		return "/api/tree?fresh=1&history=0"
+	case compact:
+		return "/api/tree?history=0"
+	case fresh:
+		return "/api/tree?fresh=1"
+	default:
+		return "/api/tree"
 	}
 }
 
@@ -553,7 +571,7 @@ func clientCommand(command string, args []string) error {
 		fs.IntVar(&waitTimeoutMS, "timeout-ms", 5000, "maximum wait in milliseconds (50-30000)")
 	}
 	if command == "window" {
-		fs.Uint64Var(&winID, "id", 0, "virtual window ID (from opticdeck windows)")
+		fs.Uint64Var(&winID, "id", 0, "virtual window ID (from vassago windows)")
 		fs.StringVar(&winAction, "action", "focus", "focus, close, maximize, minimize, restore, move, resize, or move_resize")
 		fs.IntVar(&x, "x", -1, "window X coordinate")
 		fs.IntVar(&y, "y", -1, "window Y coordinate")
@@ -685,10 +703,7 @@ func clientCommand(command string, args []string) error {
 		}
 		path = fmt.Sprintf("/api/report?limit=%d", reportLimit)
 	case "tree":
-		path = "/api/tree"
-		if fresh {
-			path += "?fresh=1"
-		}
+		path = treePath(fresh, compact)
 	case "stop":
 		path = "/api/stop"
 		payload = struct{}{}
@@ -732,7 +747,7 @@ func clientCommand(command string, args []string) error {
 	if command == "status" {
 		var status map[string]any
 		if json.Unmarshal(b, &status) == nil {
-			status["url"] = s.viewerURL()
+			status["running"] = true
 			status["display"] = s.Display
 			status["pid"] = s.PID
 			return writeJSON(os.Stdout, status)
@@ -753,7 +768,7 @@ func clientCommand(command string, args []string) error {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: opticdeck open|url|start|stop|pause|resume|status|agent-status|launch|windows|window|tree|wait|act|report|notify|kwin|setup|host-view|hotkeys|mcp|rustdesk|version")
+		return errors.New("usage: vassago open|url|start|stop|pause|resume|status|agent-status|launch|windows|window|tree|wait|act|capture|report|notify|kwin|setup|host-view|hotkeys|mcp|rustdesk|version")
 	}
 	switch os.Args[1] {
 	case "start":
@@ -770,6 +785,8 @@ func run() error {
 		return setupCommand(os.Args[2:])
 	case "mcp":
 		return serveMCP(os.Args[2:])
+	case "capture":
+		return captureCommand(os.Args[2:])
 	case "rustdesk":
 		return launchRustDesk(os.Args[2:])
 	case "_serve":
@@ -785,24 +802,25 @@ func run() error {
 		fmt.Println(version)
 		return nil
 	case "help", "--help", "-h":
-		fmt.Println(`opticdeck open [--background] [--state-dir DIR]
-opticdeck url|status|pause|resume|stop [--state-dir DIR]
-opticdeck start [--width 1280 --height 800 --port 0 --state-dir DIR --no-token --no-sound --no-notify]
-opticdeck agent-status [--state-dir DIR] [--phase PHASE --label TEXT]
-opticdeck launch [--state-dir DIR] [--toolkit auto|qt|electron] -- executable [arguments]
-opticdeck windows [--state-dir DIR]
-opticdeck window [--state-dir DIR] --id ID --action focus|close|maximize|minimize|restore|move|resize [--x N --y N --width N --height N]
-opticdeck tree [--state-dir DIR] [--fresh] [--compact [--match TEXT --limit N]]
-opticdeck wait [--state-dir DIR] [--match TEXT] [--gone TEXT] [--window TEXT] [--min-revision N] [--timeout-ms 5000]
-opticdeck act [--state-dir DIR] --action ACTION [--node ID --text TEXT --key KEY --duration-ms MS]
+		fmt.Println(`vassago open [--background] [--state-dir DIR]
+vassago url|status|pause|resume|stop [--state-dir DIR]
+vassago start [--width 1280 --height 800 --port 0 --state-dir DIR --no-token --no-sound --no-notify]
+vassago agent-status [--state-dir DIR] [--phase PHASE --label TEXT]
+vassago launch [--state-dir DIR] [--toolkit auto|qt|electron] -- executable [arguments]
+vassago windows [--state-dir DIR]
+vassago window [--state-dir DIR] --id ID --action focus|close|maximize|minimize|restore|move|resize [--x N --y N --width N --height N]
+vassago tree [--state-dir DIR] [--fresh] [--compact [--match TEXT --limit N]]
+vassago wait [--state-dir DIR] [--match TEXT] [--gone TEXT] [--window TEXT] [--min-revision N] [--timeout-ms 5000]
+vassago act [--state-dir DIR] --action ACTION [--node ID --text TEXT --key KEY --duration-ms MS]
              [--x N --y N --to-x N --to-y N --scroll-x N --scroll-y N --steps N]
              [--expect-name NAME] [--expect-revision N] [--expect-frame GUARD]
-opticdeck report [--state-dir DIR] [--markdown] [--limit 100]
-opticdeck notify [--state-dir DIR] --kind done|waiting|error|info --title TEXT [--body TEXT] [--sound|--no-sound] [--no-popup]
-opticdeck kwin status|install-rules|uninstall-rules
-opticdeck setup [--list] [--client all|antigravity|claude|codex|cursor|opencode] [--print-config] [--dry-run] [--kwin-rules]
-opticdeck host-view [--x11] [--allow-input] [--monitor-scale 0|SCALE]
-opticdeck hotkeys|mcp|rustdesk [--state-dir DIR]`)
+vassago capture [--state-dir DIR] --output FILE.jpg [--frames 1 --interval-ms 220 --x N --y N --width N --height N]
+vassago report [--state-dir DIR] [--markdown] [--limit 100]
+vassago notify [--state-dir DIR] --kind done|waiting|error|info --title TEXT [--body TEXT] [--sound|--no-sound] [--no-popup]
+vassago kwin status|install-rules|uninstall-rules
+vassago setup [--list] [--client all|antigravity|claude|codex|cursor|opencode] [--print-config] [--dry-run] [--kwin-rules]
+vassago host-view [--x11] [--allow-input] [--monitor-scale 0|SCALE]
+vassago hotkeys|mcp|rustdesk [--state-dir DIR]`)
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q", os.Args[1])
@@ -811,7 +829,7 @@ opticdeck hotkeys|mcp|rustdesk [--state-dir DIR]`)
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "opticdeck:", err)
+		fmt.Fprintln(os.Stderr, "vassago:", err)
 		os.Exit(1)
 	}
 }

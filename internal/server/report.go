@@ -8,22 +8,51 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
-	"github.com/calinrus-dev/semadesk/internal/notify"
+	"github.com/calinrus-dev/vassago/internal/model"
+	"github.com/calinrus-dev/vassago/internal/notify"
 )
 
 const maxHistoryEntries = 500
+
+// The source is a display hint only. It never grants control of the desktop.
+func eventSource(r *http.Request) string {
+	if r.Header.Get("X-Vassago-Source") == "viewer" {
+		return "viewer"
+	}
+	return "api"
+}
 
 func (s *Server) recordEntryLocked(e model.ReportEntry) {
 	if e.Time == "" {
 		e.Time = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	if len(s.history) >= maxHistoryEntries {
-		copy(s.history, s.history[1:])
-		s.history[len(s.history)-1] = e
-	} else {
+	s.eventSeq++
+	e.Seq = s.eventSeq
+	if len(s.history) < maxHistoryEntries {
 		s.history = append(s.history, e)
+	} else {
+		s.history[(e.Seq-1)%maxHistoryEntries] = e
 	}
+	if len(s.clients) != 0 {
+		s.broadcastLocked(struct {
+			Type string `json:"type"`
+			model.ReportEntry
+			Summary model.ReportSummary `json:"summary"`
+		}{"log", e, s.summaryLocked()})
+	}
+}
+
+// Copy in sequence order so the caller can serialize the result after unlocking.
+func (s *Server) recentLocked(limit int) []model.ReportEntry {
+	n := min(limit, len(s.history))
+	if n == 0 {
+		return nil
+	}
+	start := (s.eventSeq - uint64(n)) % maxHistoryEntries
+	out := make([]model.ReportEntry, n)
+	copied := copy(out, s.history[start:])
+	copy(out[copied:], s.history[:n-copied])
+	return out
 }
 
 func (s *Server) summaryLocked() model.ReportSummary {
@@ -60,11 +89,6 @@ func (s *Server) buildReport(limit int) model.SessionReport {
 	if limit <= 0 || limit > maxHistoryEntries {
 		limit = 100
 	}
-	start := 0
-	if len(s.history) > limit {
-		start = len(s.history) - limit
-	}
-	entries := append([]model.ReportEntry(nil), s.history[start:]...)
 	return model.SessionReport{
 		Summary:     s.summaryLocked(),
 		Revision:    s.snapshot.Revision,
@@ -72,13 +96,13 @@ func (s *Server) buildReport(limit int) model.SessionReport {
 		Control:     s.control,
 		AgentStatus: s.agentStatus,
 		Windows:     wins,
-		Entries:     entries,
+		Entries:     s.recentLocked(limit),
 	}
 }
 
 func formatReportMarkdown(r model.SessionReport) string {
 	var b strings.Builder
-	b.WriteString("# OpticDeck Session Report\n\n")
+	b.WriteString("# Vassago Session Report\n\n")
 	fmt.Fprintf(&b, "- **Started:** %s\n", r.Summary.StartedAt)
 	fmt.Fprintf(&b, "- **Uptime:** %.1fs\n", float64(r.Summary.UptimeMS)/1000.0)
 	if r.AgentStatus != nil {
@@ -123,12 +147,20 @@ func formatReportMarkdown(r model.SessionReport) string {
 		if !e.OK {
 			status = "fail"
 		}
-		line := fmt.Sprintf("- `%s` [%s/%s]", ts, e.Kind, status)
+		line := fmt.Sprintf("- `%s` #%d [%s/%s · %s]", ts, e.Seq, e.Kind, status, e.Source)
 		if e.Action != "" {
 			line += " **" + e.Action + "**"
 		}
 		if e.TargetName != "" {
 			line += " → " + e.TargetName
+		} else if e.TargetRole != "" {
+			line += " → " + e.TargetRole
+		}
+		if e.Window != 0 {
+			line += fmt.Sprintf(" · window #%d", e.Window)
+		}
+		if e.X != nil && e.Y != nil {
+			line += fmt.Sprintf(" · (%d,%d)", *e.X, *e.Y)
 		}
 		if e.Detail != "" {
 			line += " — " + e.Detail
@@ -246,7 +278,7 @@ func (s *Server) notifyHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if title == "" {
-		title = "OpticDeck: " + body.Kind
+		title = "Vassago: " + body.Kind
 	}
 	ev := notify.Event{
 		Kind:       body.Kind,
@@ -261,16 +293,17 @@ func (s *Server) notifyHTTP(w http.ResponseWriter, r *http.Request) {
 	n := s.notifier
 	s.recordEntryLocked(model.ReportEntry{
 		Kind:   "notify",
+		Source: eventSource(r),
 		Action: body.Kind,
 		Detail: title,
 		OK:     true,
 	})
 	s.broadcastLocked(map[string]any{
-		"type":   "notify",
-		"kind":   body.Kind,
-		"title":  title,
-		"body":   msg,
-		"time":   time.Now().UTC().Format(time.RFC3339),
+		"type":  "notify",
+		"kind":  body.Kind,
+		"title": title,
+		"body":  msg,
+		"time":  time.Now().UTC().Format(time.RFC3339),
 	})
 	s.mu.Unlock()
 	if n != nil {
