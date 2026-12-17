@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/calinrus-dev/semadesk/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/kwin"
 )
 
 func kwinCommand(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Println(`opticdeck kwin status
-opticdeck kwin install-rules [--desktop auto|NAME|NUMBER|UUID]
-opticdeck kwin uninstall-rules`)
+		fmt.Println(`vassago kwin status
+vassago kwin install-rules [--desktop auto|NAME|NUMBER|UUID]
+vassago kwin uninstall-rules`)
 		return nil
 	}
 	env := kwin.CurrentHostEnv()
@@ -28,7 +28,7 @@ opticdeck kwin uninstall-rules`)
 		return writeJSON(os.Stdout, st)
 	case "install-rules":
 		fs := flag.NewFlagSet("kwin install-rules", flag.ContinueOnError)
-		desktop := fs.String("desktop", "auto", "virtual desktop for OpticDeck viewer: auto (prefers Dev/Work), desktop name, 1-based number, UUID, or empty")
+		desktop := fs.String("desktop", "auto", "virtual desktop for Vassago viewer: auto (prefers Dev/Work), desktop name, 1-based number, UUID, or empty")
 		if err := fs.Parse(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
@@ -43,10 +43,10 @@ opticdeck kwin uninstall-rules`)
 			return err
 		}
 		return writeJSON(os.Stdout, map[string]any{
-			"ok":          true,
-			"rule_id":     kwin.RuleID,
-			"desktop_id":  resolved,
-			"fsplevel":    "extreme (never steals focus)",
+			"ok":           true,
+			"rule_id":      kwin.RuleID,
+			"desktop_id":   resolved,
+			"fsplevel":     "extreme (never steals focus)",
 			"reconfigured": true,
 		})
 	case "uninstall-rules":

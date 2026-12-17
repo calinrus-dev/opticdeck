@@ -5,7 +5,7 @@ app.whenReady().then(() => {
   const window = new BrowserWindow({
     width: 640,
     height: 420,
-    title: 'OpticDeck benchmark · Electron',
+    title: 'Vassago benchmark · Electron',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   const html = `<!doctype html>
@@ -13,7 +13,7 @@ app.whenReady().then(() => {
       <meta charset="UTF-8">
       <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-      <title>OpticDeck benchmark · Electron</title>
+      <title>Vassago benchmark · Electron</title>
       <style>
         body { margin: 28px; font: 16px sans-serif; }
         label, button, output { display: block; margin-block: 14px; }

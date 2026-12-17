@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
@@ -141,8 +141,8 @@ func (d *Desktop) Size() (int, int) {
 	return int(g.Width), int(g.Height)
 }
 
-func (d *Desktop) property(w xproto.Window, name string, limit uint32) (*xproto.GetPropertyReply, error) {
-	return xproto.GetProperty(d.conn, false, w, d.atoms[name], xproto.GetPropertyTypeAny, 0, limit).Reply()
+func (d *Desktop) queryProperty(w xproto.Window, name string, limit uint32) xproto.GetPropertyCookie {
+	return xproto.GetProperty(d.conn, false, w, d.atoms[name], xproto.GetPropertyTypeAny, 0, limit)
 }
 
 func uints(p *xproto.GetPropertyReply) []uint32 {
@@ -156,16 +156,37 @@ func uints(p *xproto.GetPropertyReply) []uint32 {
 	return r
 }
 
-func (d *Desktop) geometry(w xproto.Window) (model.Rect, error) {
-	g, err := xproto.GetGeometry(d.conn, xproto.Drawable(w)).Reply()
-	if err != nil {
-		return model.Rect{}, err
+func (d *Desktop) readWindow(w xproto.Window) (Window, bool) {
+	// Pipeline independent reads for one mapped window. Drain every reply
+	// even when the window disappears during the scan.
+	geometry := xproto.GetGeometry(d.conn, xproto.Drawable(w))
+	position := xproto.TranslateCoordinates(d.conn, w, d.root, 0, 0)
+	pid := d.queryProperty(w, "_NET_WM_PID", 1)
+	name := d.queryProperty(w, "_NET_WM_NAME", 1024)
+	frame := d.queryProperty(w, "_NET_FRAME_EXTENTS", 4)
+	g, geomErr := geometry.Reply()
+	p, posErr := position.Reply()
+	pidProp, _ := pid.Reply()
+	nameProp, _ := name.Reply()
+	frameProp, _ := frame.Reply()
+	if geomErr != nil || posErr != nil || g == nil || p == nil || g.Width == 0 || g.Height == 0 {
+		return Window{}, false
 	}
-	p, err := xproto.TranslateCoordinates(d.conn, w, d.root, 0, 0).Reply()
-	if err != nil {
-		return model.Rect{}, err
+	b := model.Rect{X: int(p.DstX), Y: int(p.DstY), Width: int(g.Width), Height: int(g.Height)}
+	item := Window{ID: uint32(w), Bounds: b, Frame: b}
+	if v := uints(pidProp); len(v) > 0 {
+		item.PID = v[0]
 	}
-	return model.Rect{X: int(p.DstX), Y: int(p.DstY), Width: int(g.Width), Height: int(g.Height)}, nil
+	if nameProp == nil || len(nameProp.Value) == 0 {
+		nameProp, _ = d.queryProperty(w, "WM_NAME", 1024).Reply()
+	}
+	if nameProp != nil {
+		item.Name = strings.ToValidUTF8(string(nameProp.Value), "�")
+	}
+	if v := uints(frameProp); len(v) == 4 && v[0] < 65536 && v[1] < 65536 && v[2] < 65536 && v[3] < 65536 {
+		item.Frame = model.Rect{X: b.X - int(v[0]), Y: b.Y - int(v[2]), Width: b.Width + int(v[0]+v[1]), Height: b.Height + int(v[2]+v[3])}
+	}
+	return item, true
 }
 
 // Windows includes managed clients and mapped override-redirect popups. Root
@@ -175,7 +196,7 @@ func (d *Desktop) Windows() ([]Window, error) {
 	if err != nil {
 		return nil, err
 	}
-	stack, err := d.property(d.root, "_NET_CLIENT_LIST_STACKING", 16384)
+	stack, err := d.queryProperty(d.root, "_NET_CLIENT_LIST_STACKING", 16384).Reply()
 	if err != nil {
 		return nil, err
 	}
@@ -195,33 +216,17 @@ func (d *Desktop) Windows() ([]Window, error) {
 			return
 		}
 		a, e := xproto.GetWindowAttributes(d.conn, w).Reply()
-		if e != nil || a.MapState != xproto.MapStateViewable || a.Class != xproto.WindowClassInputOutput {
+		if e != nil || a == nil || a.MapState != xproto.MapStateViewable || a.Class != xproto.WindowClassInputOutput {
 			return
 		}
-		b, e := d.geometry(w)
-		if e != nil || b.Width <= 0 || b.Height <= 0 {
+		item, ok := d.readWindow(w)
+		if !ok {
 			return
 		}
-		item := Window{ID: uint32(w), Bounds: b, Frame: b}
-		if p, e := d.property(w, "_NET_WM_PID", 1); e == nil {
-			if v := uints(p); len(v) > 0 {
-				item.PID = v[0]
-			}
+		const events = xproto.EventMaskPropertyChange | xproto.EventMaskStructureNotify | xproto.EventMaskFocusChange
+		if a.YourEventMask&events != events {
+			_ = xproto.ChangeWindowAttributesChecked(d.conn, w, xproto.CwEventMask, []uint32{a.YourEventMask | events}).Check()
 		}
-		if p, e := d.property(w, "_NET_WM_NAME", 1024); e == nil {
-			item.Name = strings.ToValidUTF8(string(p.Value), "�")
-		}
-		if item.Name == "" {
-			if p, e := d.property(w, "WM_NAME", 1024); e == nil {
-				item.Name = strings.ToValidUTF8(string(p.Value), "�")
-			}
-		}
-		if p, e := d.property(w, "_NET_FRAME_EXTENTS", 4); e == nil {
-			if v := uints(p); len(v) == 4 && v[0] < 65536 && v[1] < 65536 && v[2] < 65536 && v[3] < 65536 {
-				item.Frame = model.Rect{X: b.X - int(v[0]), Y: b.Y - int(v[2]), Width: b.Width + int(v[0]+v[1]), Height: b.Height + int(v[2]+v[3])}
-			}
-		}
-		_ = xproto.ChangeWindowAttributesChecked(d.conn, w, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange | xproto.EventMaskStructureNotify | xproto.EventMaskFocusChange}).Check()
 		result = append(result, ranked{Window: item, rank: rank, order: order})
 	}
 	for i, id := range clients {
@@ -419,7 +424,7 @@ func (d *Desktop) Drag(ctx context.Context, x1, y1, x2, y2, steps int) error {
 }
 
 func (d *Desktop) ActiveWindow() uint32 {
-	p, err := d.property(d.root, "_NET_ACTIVE_WINDOW", 1)
+	p, err := d.queryProperty(d.root, "_NET_ACTIVE_WINDOW", 1).Reply()
 	if err != nil {
 		return 0
 	}

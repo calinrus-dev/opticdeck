@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/web"
+	"github.com/calinrus-dev/vassago/internal/web"
 	"github.com/gorilla/websocket"
 )
 

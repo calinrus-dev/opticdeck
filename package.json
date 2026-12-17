@@ -1,5 +1,5 @@
 {
-  "name": "opticdeck-browser-tests",
+  "name": "vassago-browser-tests",
   "private": true,
   "devDependencies": {
     "playwright": "1.65.1"

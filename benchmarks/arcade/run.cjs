@@ -8,7 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 
 const exec = promisify(execFile);
-const opticdeck = process.env.OPTICDECK || path.resolve(__dirname, '../../bin/opticdeck');
+const vassago = (process.env.VASSAGO || process.env.OPTICDECK) || path.resolve(__dirname, '../../bin/vassago');
 const chromium = process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium';
 
 async function serveFixture() {
@@ -45,14 +45,14 @@ async function waitFor(read, check, label) {
 }
 
 async function main() {
-  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opticdeck-arcade-'));
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vassago-arcade-'));
   let fixture;
-  const cli = async (command, ...args) => JSON.parse((await exec(opticdeck, [command, '--state-dir', stateDir, ...args], { timeout: 45000 })).stdout);
+  const cli = async (command, ...args) => JSON.parse((await exec(vassago, [command, '--state-dir', stateDir, ...args], { timeout: 45000 })).stdout);
   const nodes = async () => (await cli('tree')).nodes;
   const text = expected => waitFor(nodes, current => current.find(node => node.name === expected || node.value === expected), expected);
   const tap = key => cli('act', '--action', 'press_key', '--key', key);
   const trace = [];
-  const frames = process.env.OPTICDECK_ARCADE_FRAMES;
+  const frames = (process.env.VASSAGO_ARCADE_FRAMES || process.env.OPTICDECK_ARCADE_FRAMES);
   let browser;
   let canvas;
   let started = false;

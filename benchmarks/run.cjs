@@ -10,11 +10,11 @@ const { promisify } = require('node:util');
 const { chromium } = require('playwright');
 
 const exec = promisify(execFile);
-const opticdeck = process.env.OPTICDECK || path.resolve(__dirname, '../bin/opticdeck');
+const vassago = (process.env.VASSAGO || process.env.OPTICDECK) || path.resolve(__dirname, '../bin/vassago');
 const electron = process.env.ELECTRON || 'electron';
-const rounds = Number(process.env.OPTICDECK_BENCH_SAMPLES || '30');
+const rounds = Number((process.env.VASSAGO_BENCH_SAMPLES || process.env.OPTICDECK_BENCH_SAMPLES) || '30');
 const warmups = 5;
-const includeSamples = process.env.OPTICDECK_BENCH_RAW === '1';
+const includeSamples = (process.env.VASSAGO_BENCH_RAW || process.env.OPTICDECK_BENCH_RAW) === '1';
 const width = 1280;
 const height = 800;
 
@@ -62,7 +62,7 @@ async function verifyWorkflow(cli, tree, initial) {
   const checkbox = find(initial, controls.checkbox);
   const submit = find(initial, controls.submit);
   assert.ok(editor && checkbox && submit, 'three actionable controls are required');
-  const desired = 'OpticDeck – Málaga 世界';
+  const desired = 'Vassago – Málaga 世界';
   assert.equal(editor.value, 'Original project');
   assert.equal(checkbox.states?.includes('checked') || false, false);
 
@@ -80,7 +80,7 @@ async function verifyWorkflow(cli, tree, initial) {
 
 async function measure(toolkit, fixture, dir, browser) {
   const stateDir = path.join(dir, toolkit);
-  const cli = (command, args = []) => run(opticdeck, [command, '--state-dir', stateDir, ...args]);
+  const cli = (command, args = []) => run(vassago, [command, '--state-dir', stateDir, ...args]);
   const tree = async () => parse(await cli('tree'));
   const context = await browser.newContext({ viewport: { width: 1680, height: 1080 }, deviceScaleFactor: 1 });
   let started = false;
@@ -146,7 +146,7 @@ async function main() {
   const selected = process.argv.slice(2);
   assert.ok(selected.every(name => ['gtk', 'qt', 'electron'].includes(name)), 'select gtk, qt, electron, or omit to run all');
   const names = selected.length ? [...new Set(selected)] : ['gtk', 'qt', 'electron'];
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'opticdeck-bench-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vassago-bench-'));
   let browser;
   try {
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium', headless: true, chromiumSandbox: true });
@@ -169,8 +169,8 @@ async function main() {
       gtk: names.includes('gtk') ? await version('pkg-config', ['--modversion', 'gtk+-3.0']) : undefined,
       qt: names.includes('qt') ? await version('pkg-config', ['--modversion', 'Qt6Widgets']) : undefined,
       electron: names.includes('electron') ? await version(electron, ['--version']) : undefined,
-      opticdeckVersion: await version(opticdeck, ['--version']),
-      opticdeckSha256: createHash('sha256').update(await fs.readFile(opticdeck)).digest('hex'),
+      vassagoVersion: await version(vassago, ['--version']),
+      vassagoSha256: createHash('sha256').update(await fs.readFile(vassago)).digest('hex'),
       rounds, warmups, framebuffer: [width, height] };
     const results = [];
     for (const name of names) {

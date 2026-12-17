@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/gorilla/websocket"
 )
 
@@ -212,6 +212,9 @@ func TestTakeoverPausesAgentAndHasPrivateLease(t *testing.T) {
 	sendObject(t, owner, map[string]any{"type": "takeover", "id": "take-1", "paused": true})
 	control := readObject(t, owner)
 	lease := readObject(t, owner)
+	if log := readObject(t, owner); log["action"] != "takeover" || log["token"] != nil {
+		t.Fatal("missing takeover entry or unexpected credential")
+	}
 	result := readObject(t, owner)
 	if control["type"] != "control" || lease["type"] != "lease" || len(lease["token"].(string)) != 64 || result["id"] != "take-1" || result["ok"] != true {
 		t.Fatal(control, lease, result)
@@ -219,6 +222,9 @@ func TestTakeoverPausesAgentAndHasPrivateLease(t *testing.T) {
 	observed := readObject(t, observer)
 	if observed["type"] != "control" || observed["token"] != nil {
 		t.Fatal("lease leaked", observed)
+	}
+	if log := readObject(t, observer); log["action"] != "takeover" || log["token"] != nil {
+		t.Fatal("unexpected observer log")
 	}
 	res := request(t, ts, "POST", "/api/act?token=test-secret", `{"action":"press_key","key":"Return"}`, "", "")
 	if res.StatusCode != 409 {
@@ -230,6 +236,12 @@ func TestTakeoverPausesAgentAndHasPrivateLease(t *testing.T) {
 	e.mu.Unlock()
 	if count != 0 {
 		t.Fatal("native action ran during takeover")
+	}
+	for _, client := range []*websocket.Conn{owner, observer} {
+		log := readObject(t, client)
+		if log["code"] != "paused" || log["key"] != nil || log["ok"] != false {
+			t.Fatal("missing pause rejection")
+		}
 	}
 	sendObject(t, observer, map[string]any{"type": "takeover", "id": "steal", "paused": false})
 	rejection := readObject(t, observer)
@@ -250,8 +262,16 @@ func TestTakeoverPausesAgentAndHasPrivateLease(t *testing.T) {
 	_ = owner.Close()
 	released := readObject(t, observer)
 	ctrl := released["control"].(map[string]any)
-	if ctrl["paused"] != false {
-		t.Fatal(released)
+	if ctrl["paused"] != true || ctrl["owner"] != nil {
+		t.Fatal("lost viewer must leave input paused", released)
+	}
+	if entry := readObject(t, observer); entry["action"] != "disconnect" {
+		t.Fatal(entry)
+	}
+	res = request(t, ts, "POST", "/api/control?token=test-secret", `{"paused":false}`, "", "")
+	closeResponse(res)
+	if res.StatusCode != http.StatusOK || readObject(t, observer)["control"].(map[string]any)["paused"] != false {
+		t.Fatal("explicit resume after disconnect failed")
 	}
 	s.mu.Lock()
 	token := s.manualToken
@@ -266,7 +286,7 @@ func TestActionsRejectStaleDisabledAndOutOfRange(t *testing.T) {
 	e.nodes = []model.Node{{ID: "disabled", States: []string{"disabled"}}, {ID: "button", Bounds: model.Rect{X: 10, Y: 10, Width: 20, Height: 20}}}
 	px, py := 900, 10
 	for _, a := range []model.Action{{Node: "gone", Action: "click"}, {Node: "disabled", Action: "click"}, {Action: "click", X: &px, Y: &py}} {
-		if err := s.act(context.Background(), a); err == nil {
+		if err := s.actFrom(context.Background(), a, "api"); err == nil {
 			t.Errorf("accepted invalid action %#v", a)
 		}
 	}
@@ -276,7 +296,7 @@ func TestActionsRejectStaleDisabledAndOutOfRange(t *testing.T) {
 	if count != 0 {
 		t.Error("invalid action reached native layer")
 	}
-	if err := s.act(context.Background(), model.Action{Node: "button", Action: "click"}); err != nil {
+	if err := s.actFrom(context.Background(), model.Action{Node: "button", Action: "click"}, "api"); err != nil {
 		t.Fatal(err)
 	}
 	e.mu.Lock()

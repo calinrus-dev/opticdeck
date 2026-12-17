@@ -175,6 +175,6 @@ try {
     [ordered]@{ ok = $true; process_id = $ProcessId; window_handle = $handle.ToInt64(); runtime_id = $RuntimeId } |
         ConvertTo-Json -Compress
 } catch {
-    [Console]::Error.WriteLine("OpticDeck: $(Limit-Text $_.Exception.Message)")
+    [Console]::Error.WriteLine("Vassago: $(Limit-Text $_.Exception.Message)")
     exit 1
 }

@@ -5,8 +5,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/calinrus-dev/semadesk/internal/kwin"
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 func TestSynthesizeChimeWAVProducesValidPCM(t *testing.T) {

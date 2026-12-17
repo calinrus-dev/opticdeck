@@ -1,4 +1,5 @@
 import RFB from './novnc/core/rfb.js';
+import { mountActivity } from './activity.js';
 import { mountContactSheet } from './contact-sheet.js';
 
 const $ = id => document.getElementById(id);
@@ -6,8 +7,7 @@ const overlay = $('semantic-overlay');
 const stage = $('stage');
 const viewport = $('viewport');
 const frame = $('scaled-frame');
-const actionLog = $('action-log');
-const latestAction = $('latest-action');
+const livePoint = $('live-point');
 const pauseButton = $('pause-agent');
 const takeoverButton = $('takeover');
 const stopButton = $('stop-session');
@@ -18,9 +18,7 @@ const reportButton = $('open-report');
 const reportDialog = $('report-dialog');
 const reportSummary = $('report-summary');
 let lastAgentPhase = '';
-let reportBlobURL = '';
 let audioCtx;
-let hydratedHistory = false;
 const elements = new Map();
 const nodes = new Map();
 const pending = new Map();
@@ -73,6 +71,7 @@ let composing = new Set();
 let highlighted;
 let highlightTimer;
 let windowChoices = '';
+const activity = mountActivity(actionTarget, highlightAction);
 const contactSheet = mountContactSheet(() => rfbReady ? $('rfb-screen').querySelector('canvas') : null);
 
 function setRFBReady(ready) {
@@ -193,7 +192,7 @@ function clearError() {
 }
 
 function send(message) {
-  if (!online()) throw new Error('Disconnected from OpticDeck');
+  if (!online()) throw new Error('Disconnected from Vassago');
   socket.send(JSON.stringify(message));
 }
 
@@ -223,7 +222,7 @@ function request(message) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(new Error('OpticDeck did not confirm the operation in time'));
+      reject(new Error('Vassago did not confirm the operation in time'));
     }, 15000);
     pending.set(id, { resolve, reject, timer });
     try {
@@ -239,7 +238,7 @@ function request(message) {
 function rejectPending() {
   for (const entry of pending.values()) {
     clearTimeout(entry.timer);
-    entry.reject(new Error('The connection closed before OpticDeck confirmed the operation'));
+    entry.reject(new Error('The connection closed before Vassago confirmed the operation'));
   }
   pending.clear();
 }
@@ -604,12 +603,7 @@ function syncSnapshot(message) {
     soundToggle.checked = message.preferences.sound_enabled;
   }
   if (message.summary) updateSummaryBar(message.summary);
-  if (!hydratedHistory && Array.isArray(message.history) && message.history.length > 0) {
-    hydratedHistory = true;
-    for (const entry of message.history) {
-      if (entry.kind === 'action') addLog(entry, true);
-    }
-  }
+  activity.restore(message.history);
   updateConnectedStatus();
   if (!staleNotice) clearError();
 }
@@ -632,7 +626,7 @@ function updateSessionControls() {
   const manual = !!control.owner;
   const pendingControl = pausePending || takeoverPending;
   pauseButton.disabled = !available || manual || pendingControl;
-  takeoverButton.disabled = !available || (control.paused && !isOwner()) || pendingControl;
+  takeoverButton.disabled = !available || (manual && !isOwner()) || pendingControl;
   stopButton.disabled = !available || stopPending;
   if (reportButton) reportButton.disabled = !available;
   appOutline.disabled = !available || isOwner() || appOutline.options.length < 2;
@@ -664,30 +658,25 @@ function setControl(next) {
   }
 }
 
-const actionLabels = new Map([
-  ['click', 'Click'], ['double_click', 'Double click'], ['right_click', 'Right click'],
-  ['move', 'Move pointer'], ['hover', 'Hover'], ['drag', 'Drag'], ['scroll', 'Scroll'],
-  ['focus', 'Focus'], ['set_text', 'Edit text'], ['type_text', 'Type text'],
-  ['press_key', 'Key press'], ['hold_key', 'Hold key'], ['shortcut', 'Shortcut'],
-]);
 const namedTargetRoles = new Map([
   ['button', 'Button'], ['checkbox', 'Checkbox'], ['switch', 'Switch'], ['radio', 'Radio button'], ['menuitem', 'Menu item'],
   ['menuitemcheckbox', 'Menu item'], ['menuitemradio', 'Menu item'], ['tab', 'Tab'],
   ['link', 'Link'], ['slider', 'Slider'],
 ]);
 
-function actionTarget(id, targetName) {
-  if (!id) return '';
-  const node = nodes.get(id);
-  let fallback = 'Control';
-  if (node) {
-    if ((node.states || []).includes('protected') || String(node.role).includes('password')) return 'Protected field';
-    if (node.vision_fallback) return 'Desktop region';
-    const role = normalizeRole(node);
-    if (isEditable(node, role)) return 'Text field';
-    if (!namedTargetRoles.has(role)) return fallback;
-    fallback = namedTargetRoles.get(role);
-  }
+function actionTarget({ node: id, target_name: targetName, target_role: role, seq }) {
+  // A re-used node can represent a different control by the time a tab reconnects.
+  // Only legacy events without a recorded role need the current semantic tree.
+  if (!id && !role) return '';
+  const node = role ? { role, vision_fallback: role === 'vision_fallback' } : !seq && nodes.get(id);
+  if (role === 'protected') return 'Protected field';
+  if (!node) return 'Control';
+  if ((node.states || []).includes('protected') || String(node.role).includes('password')) return 'Protected field';
+  if (node.vision_fallback) return 'Desktop region';
+  const normalized = normalizeRole(node);
+  if (isEditable(node, normalized)) return 'Text field';
+  if (!namedTargetRoles.has(normalized)) return 'Control';
+  const fallback = namedTargetRoles.get(normalized);
   // Only use names of controls normally labelled with static UI copy. Native
   // document titles, editable labels, values and action arguments stay out of the log.
   const name = (typeof targetName === 'string' ? targetName : node?.name || '').replace(/\s+/g, ' ').trim();
@@ -698,59 +687,24 @@ function actionTarget(id, targetName) {
 
 function clearActionHighlight() {
   clearTimeout(highlightTimer);
+  livePoint.hidden = true;
   highlighted?.classList.remove('action-flash', 'action-failed');
   highlighted = null;
 }
 
-function highlightAction(id, failed = false) {
+function highlightAction(id, failed = false, x, y) {
   clearActionHighlight();
-  highlighted = elements.get(id);
+  if (Number.isInteger(x) && Number.isInteger(y)) {
+    highlighted = livePoint;
+    livePoint.style.left = `${x}px`;
+    livePoint.style.top = `${y}px`;
+    livePoint.hidden = false;
+  } else {
+    highlighted = elements.get(id);
+  }
   if (!highlighted) return;
   highlighted.classList.add(failed ? 'action-failed' : 'action-flash');
   highlightTimer = setTimeout(clearActionHighlight, 1400);
-}
-
-function addLog(message, fromHistory = false) {
-  const action = actionLabels.get(message.action) || 'Desktop action';
-  const target = actionTarget(message.node, message.target_name);
-  const failed = message.ok === false;
-  const label = failed ? `${action} failed` : action;
-  latestAction.hidden = false;
-  latestAction.classList.toggle('failed', failed);
-  $('latest-action-text').textContent = target ? `${label} · ${target}` : label;
-
-  const li = document.createElement('li');
-  if (failed) li.className = 'failed';
-  if (actionLabels.has(message.action)) li.dataset.action = message.action;
-  const summary = document.createElement('strong');
-  summary.textContent = label;
-  if (typeof message.duration_ms === 'number' && message.duration_ms > 0) {
-    const dur = document.createElement('span');
-    dur.className = 'activity-duration';
-    dur.textContent = `${message.duration_ms}ms`;
-    summary.appendChild(dur);
-  }
-  li.appendChild(summary);
-  const time = document.createElement('time');
-  const date = message.time ? new Date(message.time) : new Date();
-  if (!Number.isNaN(date.getTime())) {
-    time.dateTime = date.toISOString();
-    time.textContent = date.toLocaleTimeString();
-    li.appendChild(time);
-  }
-  if (target) {
-    const description = document.createElement('span');
-    description.className = 'activity-target';
-    description.textContent = target;
-    li.appendChild(description);
-  }
-  const atEnd = actionLog.scrollHeight - actionLog.scrollTop - actionLog.clientHeight < 12;
-  $('activity-empty').hidden = true;
-  actionLog.appendChild(li);
-  while (actionLog.children.length > 200) actionLog.firstChild.remove();
-  if (atEnd) actionLog.scrollTop = actionLog.scrollHeight;
-  if (message.summary) updateSummaryBar(message.summary);
-  if (!fromHistory) highlightAction(message.node, failed);
 }
 
 function connectRFB(delay = 0) {
@@ -802,7 +756,7 @@ function connectRFB(delay = 0) {
 function connect() {
   clearTimeout(reconnectTimer);
   if (stopped) return;
-  setStatus('Connecting to OpticDeck…', 'syncing');
+  setStatus('Connecting to Vassago…', 'syncing');
   socket = new WebSocket(endpoint('/ws'));
   socket.addEventListener('open', () => {
     reconnectAttempt = 0;
@@ -831,7 +785,9 @@ function connect() {
             connectRFB(0);
           }
           break;
-        case 'log': addLog(message); break;
+        case 'log':
+          if (activity.append(message)) updateSummaryBar(message.summary);
+          break;
         case 'result': {
           const entry = pending.get(message.id);
           const stale = message.ok === false && message.code === 'stale_observation';
@@ -845,7 +801,7 @@ function connect() {
           break;
         }
         case 'clipboard': if (isOwner()) $('clipboard').value = message.text || ''; break;
-        case 'error': showError(message.error || message.message || 'OpticDeck reported an error'); break;
+        case 'error': showError(message.error || message.message || 'Vassago reported an error'); break;
       }
     } catch (error) {
       showError(`Desktop sync: ${error.message}`);
@@ -858,6 +814,7 @@ function connect() {
     lease = '';
     overlay.classList.add('disconnected');
     clearActionHighlight();
+    activity.clearLocation();
     updateSessionControls();
     setAgentStatus();
     $('mode').textContent = sessionStopped ? 'Session stopped' : 'Waiting for session';
@@ -879,11 +836,11 @@ function connect() {
     if (event.code === 1008) showError('Session rejected. Reopen the current session URL in a new tab.');
     reconnectTimer = setTimeout(connect, Math.min(15000, 1000 * 2 ** Math.min(4, reconnectAttempt++)));
   });
-  socket.addEventListener('error', () => showError('Could not connect. Check that OpticDeck is running and that you opened the current session URL.'));
+  socket.addEventListener('error', () => showError('Could not connect. Check that Vassago is running and that you opened the current session URL.'));
 }
 
 async function postSession(path, data) {
-  const headers = {};
+  const headers = { 'X-Vassago-Source': 'viewer' };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (data !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
@@ -974,26 +931,47 @@ if (soundToggle) {
   });
 }
 if (reportButton && reportDialog) {
+  const download = $('download-report');
+  const copy = $('copy-report');
+  let latestRequest;
+  reportDialog.addEventListener('close', () => {
+    latestRequest = null;
+    copy.disabled = true;
+    copy.textContent = 'Copy Markdown';
+    download.hidden = true;
+    if (download.href) URL.revokeObjectURL(download.href);
+    download.removeAttribute('href');
+    $('report-markdown').textContent = '';
+  });
   reportButton.addEventListener('click', async () => {
     if (reportButton.disabled) return;
     $('report-markdown').textContent = 'Loading report…';
     reportDialog.showModal();
+    const request = AbortSignal.timeout(8000);
+    latestRequest = request;
     try {
       const headers = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch('/api/report?format=md&limit=100', { headers, signal: AbortSignal.timeout(8000) });
+      const res = await fetch('/api/report?format=md&limit=500', { headers, signal: request });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const md = await res.text();
+      if (latestRequest !== request) return;
       $('report-markdown').textContent = md;
-      if (reportBlobURL) URL.revokeObjectURL(reportBlobURL);
-      reportBlobURL = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
-      $('download-report').href = reportBlobURL;
+      download.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+      download.hidden = false;
+      copy.disabled = !navigator.clipboard?.writeText;
     } catch {
-      $('report-markdown').textContent = 'Could not load session report.';
+      if (latestRequest === request) $('report-markdown').textContent = 'Could not load session report.';
     }
   });
-  $('copy-report')?.addEventListener('click', () => {
-    navigator.clipboard?.writeText($('report-markdown').textContent || '').catch(() => {});
+  copy.addEventListener('click', async () => {
+    const request = latestRequest;
+    try {
+      await navigator.clipboard.writeText($('report-markdown').textContent);
+      if (latestRequest === request) copy.textContent = 'Copied';
+    } catch {
+      if (latestRequest === request) copy.textContent = 'Copy failed';
+    }
   });
 }
 appOutline.addEventListener('change', updateWindowOutline);

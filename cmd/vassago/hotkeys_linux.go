@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -48,7 +48,7 @@ func hotkeys(args []string) error {
 	}
 	s, err := readState(*dir)
 	if err != nil {
-		return fmt.Errorf("read virtual desktop session (run opticdeck start first): %w", err)
+		return fmt.Errorf("read virtual desktop session (run vassago start first): %w", err)
 	}
 	if s.Token == "" {
 		return errors.New("hotkeys requires an authenticated virtual desktop session")
@@ -68,11 +68,11 @@ func hotkeys(args []string) error {
 	defer stopSetup()
 	// Recent portals require the installed desktop entry to identify host apps.
 	// Register before any other call on this bus connection.
-	err = portal.CallWithContext(setup, registryIface+".Register", 0, "opticdeck", map[string]dbus.Variant{}).Err
+	err = portal.CallWithContext(setup, registryIface+".Register", 0, "vassago", map[string]dbus.Variant{}).Err
 	if err != nil {
 		var callError dbus.Error
 		if !errors.As(err, &callError) || (callError.Name != "org.freedesktop.DBus.Error.UnknownMethod" && callError.Name != "org.freedesktop.DBus.Error.UnknownInterface") {
-			return fmt.Errorf("register OpticDeck with the desktop portal (install opticdeck.desktop first): %w", err)
+			return fmt.Errorf("register Vassago with the desktop portal (install vassago.desktop first): %w", err)
 		}
 	}
 	if err = portal.CallWithContext(setup, "org.freedesktop.DBus.Properties.Get", 0, shortcutIface, "version").Err; err != nil {
@@ -88,7 +88,7 @@ func hotkeys(args []string) error {
 	}
 	sender := strings.ReplaceAll(names[0][1:], ".", "_")
 	requestRoot := "/org/freedesktop/portal/desktop/request/" + sender
-	sessionPath := dbus.ObjectPath("/org/freedesktop/portal/desktop/session/" + sender + "/opticdeck_hotkeys")
+	sessionPath := dbus.ObjectPath("/org/freedesktop/portal/desktop/session/" + sender + "/vassago_hotkeys")
 	signals := make(chan *dbus.Signal, 32)
 	bus.Signal(signals)
 	defer bus.RemoveSignal(signals)
@@ -111,7 +111,7 @@ func hotkeys(args []string) error {
 		_ = session.CallWithContext(closeCtx, sessionIface+".Close", 0).Err
 	}()
 	created, err := shortcutRequest(setup, portal, signals, owner, requestRoot, "CreateSession", map[string]dbus.Variant{
-		"session_handle_token": dbus.MakeVariant("opticdeck_hotkeys"),
+		"session_handle_token": dbus.MakeVariant("vassago_hotkeys"),
 	})
 	if err != nil {
 		return fmt.Errorf("create desktop shortcut session: %w", err)
@@ -121,10 +121,10 @@ func hotkeys(args []string) error {
 		return errors.New("portal did not return the requested shortcut session")
 	}
 	shortcuts := []portalShortcut{
-		{pauseShortcut, map[string]dbus.Variant{"description": dbus.MakeVariant("OpticDeck: Pause or resume agent"), "preferred_trigger": dbus.MakeVariant("LOGO+ALT+p")}},
-		{stopShortcut, map[string]dbus.Variant{"description": dbus.MakeVariant("OpticDeck: Stop virtual desktop"), "preferred_trigger": dbus.MakeVariant("LOGO+ALT+Escape")}},
+		{pauseShortcut, map[string]dbus.Variant{"description": dbus.MakeVariant("Vassago: Pause or resume agent"), "preferred_trigger": dbus.MakeVariant("LOGO+ALT+p")}},
+		{stopShortcut, map[string]dbus.Variant{"description": dbus.MakeVariant("Vassago: Stop virtual desktop"), "preferred_trigger": dbus.MakeVariant("LOGO+ALT+Escape")}},
 	}
-	fmt.Println("Approve or customize the OpticDeck keyboard shortcuts in the desktop dialog.")
+	fmt.Println("Approve or customize the Vassago keyboard shortcuts in the desktop dialog.")
 	consent, stopConsent := context.WithTimeout(ctx, 2*time.Minute)
 	defer stopConsent()
 	result, err := shortcutRequest(consent, portal, signals, owner, requestRoot, "BindShortcuts", nil, sessionPath, shortcuts, "")
@@ -155,7 +155,7 @@ func hotkeys(args []string) error {
 		}
 	}
 	if len(active) == 0 {
-		return errors.New("no OpticDeck shortcuts were assigned")
+		return errors.New("no Vassago shortcuts were assigned")
 	}
 	fmt.Println("Global shortcuts are active for this virtual session. Press Ctrl+C to unregister.")
 	return watchHotkeys(ctx, bus.Context(), signals, owner, sessionPath, active, s)
@@ -169,7 +169,7 @@ func shortcutRequest(ctx context.Context, portal dbus.BusObject, signals <-chan 
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return nil, err
 	}
-	token := "opticdeck_" + hex.EncodeToString(entropy[:])
+	token := "vassago_" + hex.EncodeToString(entropy[:])
 	options["handle_token"] = dbus.MakeVariant(token)
 	var path dbus.ObjectPath
 	if err := portal.CallWithContext(ctx, shortcutIface+"."+method, 0, append(args, options)...).Store(&path); err != nil {
@@ -222,15 +222,15 @@ func watchHotkeys(ctx, connection context.Context, signals <-chan *dbus.Signal, 
 		case err := <-pauseDone:
 			pauseDone = nil
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "OpticDeck pause shortcut:", err)
+				fmt.Fprintln(os.Stderr, "Vassago pause shortcut:", err)
 			}
 		case err := <-stopDone:
 			stopDone = nil
 			if err == nil {
-				fmt.Println("OpticDeck virtual desktop stopped.")
+				fmt.Println("Vassago virtual desktop stopped.")
 				return nil
 			}
-			fmt.Fprintln(os.Stderr, "OpticDeck stop shortcut:", err)
+			fmt.Fprintln(os.Stderr, "Vassago stop shortcut:", err)
 		case msg, ok := <-signals:
 			if !ok || (msg.Sender == owner && msg.Name == sessionIface+".Closed" && msg.Path == session) {
 				return errors.New("the desktop closed the global shortcut session")
@@ -286,9 +286,9 @@ func toggleHotkeyPause(s state) error {
 	_, err = request(s, "/api/control", map[string]bool{"paused": !current.Paused})
 	if err == nil {
 		if current.Paused {
-			fmt.Println("OpticDeck agent resumed.")
+			fmt.Println("Vassago agent resumed.")
 		} else {
-			fmt.Println("OpticDeck agent paused.")
+			fmt.Println("Vassago agent paused.")
 		}
 	}
 	return err

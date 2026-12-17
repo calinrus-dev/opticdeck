@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calinrus-dev/semadesk/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/kwin"
 )
 
 type setupClientStatus struct {
@@ -27,11 +27,11 @@ type setupClientStatus struct {
 
 func setupCommand(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
-	listOnly := fs.Bool("list", false, "detect installed AI agent clients and report OpticDeck MCP/skill status")
+	listOnly := fs.Bool("list", false, "detect installed AI agent clients and report Vassago MCP/skill status")
 	client := fs.String("client", "all", "target client: all, antigravity, claude, codex, cursor, opencode")
 	printConfig := fs.Bool("print-config", false, "print a generic MCP client JSON snippet for other platforms")
 	dryRun := fs.Bool("dry-run", false, "report planned changes without writing files")
-	kwinRules := fs.Bool("kwin-rules", false, "also install KWin no-focus-stealing rules for the OpticDeck viewer")
+	kwinRules := fs.Bool("kwin-rules", false, "also install KWin no-focus-stealing rules for the Vassago viewer")
 	kwinDesktop := fs.String("desktop", "auto", "KWin virtual desktop when --kwin-rules is set")
 	skillFile := fs.String("skill-file", "", "optional path to SKILL.md to install into agent skill directories")
 	if err := fs.Parse(args); err != nil {
@@ -51,7 +51,7 @@ func setupCommand(args []string) error {
 	if *printConfig {
 		snippet := map[string]any{
 			"mcpServers": map[string]any{
-				"opticdeck": map[string]any{
+				"vassago": map[string]any{
 					"command": exe,
 					"args":    []string{"mcp"},
 				},
@@ -66,7 +66,10 @@ func setupCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	skillContent := loadSkillContent(*skillFile, exe)
+	skillContent, err := loadSkillContent(*skillFile, exe)
+	if err != nil {
+		return err
+	}
 	targets := []string{"antigravity", "claude", "codex", "cursor", "opencode"}
 	if *client != "all" {
 		if !slices.Contains(targets, *client) {
@@ -105,13 +108,6 @@ func setupCommand(args []string) error {
 }
 
 func resolveSetupBinary() (string, error) {
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		preferred := filepath.Join(home, ".local", "bin", "opticdeck")
-		if info, err := os.Stat(preferred); err == nil && !info.IsDir() {
-			return preferred, nil
-		}
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -122,24 +118,62 @@ func resolveSetupBinary() (string, error) {
 	return exe, nil
 }
 
-func loadSkillContent(explicit, exe string) []byte {
-	candidates := []string{}
+func loadSkillContent(explicit, exe string) ([]byte, error) {
+	// Prefer the file installed alongside this build. A working directory may
+	// contain instructions for an unrelated project.
+	bin := filepath.Dir(exe)
+	candidates := []string{
+		filepath.Join(bin, "..", "share", "vassago", "SKILL.md"),
+		filepath.Join(bin, "SKILL.md"),
+		filepath.Join(bin, "..", "SKILL.md"),
+	}
 	if explicit != "" {
-		candidates = append(candidates, explicit)
+		candidates = []string{explicit}
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(cwd, "SKILL.md"))
-	}
-	candidates = append(candidates,
-		filepath.Join(filepath.Dir(exe), "SKILL.md"),
-		filepath.Join(filepath.Dir(exe), "..", "SKILL.md"),
-	)
 	for _, p := range candidates {
-		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-			return b
+		b, err := os.ReadFile(p)
+		if explicit == "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(b) == 0 {
+			return nil, fmt.Errorf("empty skill file: %s", p)
+		}
+		return b, nil
+	}
+	return nil, nil
+}
+
+// Preserve existing server definitions, including options such as env,
+// state directory and enabled status. Both command aliases remain installed.
+func readServers(path, key string) (map[string]any, map[string]any, bool, error) {
+	data := map[string]any{}
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, false, err
+	}
+	if len(strings.TrimSpace(string(b))) > 0 {
+		if err := json.Unmarshal(b, &data); err != nil {
+			return nil, nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if data == nil {
+			return nil, nil, false, fmt.Errorf("expected a JSON object in %s", path)
 		}
 	}
-	return nil
+	value, exists := data[key]
+	servers, ok := value.(map[string]any)
+	if exists && !ok {
+		return nil, nil, false, fmt.Errorf("expected an object for %s in %s", key, path)
+	}
+	if !exists {
+		servers = map[string]any{}
+		data[key] = servers
+	}
+	_, current := servers["vassago"]
+	_, legacy := servers["opticdeck"]
+	return data, servers, current || legacy, nil
 }
 
 func processSetupClient(home, name, exe string, skill []byte, listOnly, dryRun, explicit bool) (setupClientStatus, error) {
@@ -147,17 +181,17 @@ func processSetupClient(home, name, exe string, skill []byte, listOnly, dryRun, 
 	case "antigravity":
 		cfgPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
 		dirExists := dirExists(filepath.Join(home, ".gemini", "config")) || dirExists(filepath.Join(home, ".gemini", "antigravity"))
-		skillPath := filepath.Join(home, ".gemini", "config", "skills", "opticdeck", "SKILL.md")
+		skillPath := filepath.Join(home, ".gemini", "config", "skills", "vassago", "SKILL.md")
 		return configureJSONMCP(name, cfgPath, "mcpServers", dirExists, skillPath, skill, exe, listOnly, dryRun, explicit)
 	case "claude":
 		cfgPath := filepath.Join(home, ".claude.json")
 		detected := fileExists(cfgPath) || dirExists(filepath.Join(home, ".claude"))
-		skillPath := filepath.Join(home, ".claude", "skills", "opticdeck", "SKILL.md")
+		skillPath := filepath.Join(home, ".claude", "skills", "vassago", "SKILL.md")
 		return configureJSONMCP(name, cfgPath, "mcpServers", detected, skillPath, skill, exe, listOnly, dryRun, explicit)
 	case "codex":
 		cfgPath := filepath.Join(home, ".codex", "config.toml")
 		detected := fileExists(cfgPath) || dirExists(filepath.Join(home, ".codex"))
-		skillPath := filepath.Join(home, ".codex", "skills", "opticdeck", "SKILL.md")
+		skillPath := filepath.Join(home, ".codex", "skills", "vassago", "SKILL.md")
 		return configureCodexTOML(name, cfgPath, detected, skillPath, skill, exe, listOnly, dryRun, explicit)
 	case "cursor":
 		cfgPath := filepath.Join(home, ".cursor", "mcp.json")
@@ -180,34 +214,16 @@ func configureJSONMCP(name, cfgPath, rootKey string, detected bool, skillPath st
 		SkillPath:  skillPath,
 		SkillReady: skillPath != "" && fileExists(skillPath),
 	}
-	data := map[string]any{}
-	if b, err := os.ReadFile(cfgPath); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-		if err := json.Unmarshal(b, &data); err != nil {
-			return st, fmt.Errorf("parse %s: %w", cfgPath, err)
-		}
+	data, servers, configured, err := readServers(cfgPath, rootKey)
+	if err != nil {
+		return st, err
 	}
-	servers, _ := data[rootKey].(map[string]any)
-	if servers != nil {
-		if _, ok := servers["opticdeck"]; ok {
-			st.Configured = true
-		}
-	}
+	st.Configured = configured
 	if listOnly || (!detected && !explicit) {
 		return st, nil
 	}
-	if servers == nil {
-		servers = map[string]any{}
-		data[rootKey] = servers
-	}
-	desired := map[string]any{
-		"command": exe,
-		"args":    []any{"mcp"},
-	}
-	existingBytes, _ := json.Marshal(servers["opticdeck"])
-	desiredBytes, _ := json.Marshal(desired)
-	needWrite := string(existingBytes) != string(desiredBytes)
-	if needWrite {
-		servers["opticdeck"] = desired
+	if !configured {
+		servers["vassago"] = map[string]any{"command": exe, "args": []string{"mcp"}}
 		if !dryRun {
 			if err := writeJSONAtomic(cfgPath, data); err != nil {
 				return st, err
@@ -231,34 +247,16 @@ func configureJSONMCP(name, cfgPath, rootKey string, detected bool, skillPath st
 
 func configureOpenCodeJSON(name, cfgPath string, detected bool, exe string, listOnly, dryRun, explicit bool) (setupClientStatus, error) {
 	st := setupClientStatus{Client: name, Detected: detected, ConfigPath: cfgPath}
-	data := map[string]any{}
-	if b, err := os.ReadFile(cfgPath); err == nil && len(strings.TrimSpace(string(b))) > 0 {
-		if err := json.Unmarshal(b, &data); err != nil {
-			return st, fmt.Errorf("parse %s: %w", cfgPath, err)
-		}
+	data, servers, configured, err := readServers(cfgPath, "mcp")
+	if err != nil {
+		return st, err
 	}
-	mcpMap, _ := data["mcp"].(map[string]any)
-	if mcpMap != nil {
-		if _, ok := mcpMap["opticdeck"]; ok {
-			st.Configured = true
-		}
-	}
+	st.Configured = configured
 	if listOnly || (!detected && !explicit) {
 		return st, nil
 	}
-	if mcpMap == nil {
-		mcpMap = map[string]any{}
-		data["mcp"] = mcpMap
-	}
-	desired := map[string]any{
-		"type":    "local",
-		"command": []any{exe, "mcp"},
-		"enabled": true,
-	}
-	existingBytes, _ := json.Marshal(mcpMap["opticdeck"])
-	desiredBytes, _ := json.Marshal(desired)
-	if string(existingBytes) != string(desiredBytes) {
-		mcpMap["opticdeck"] = desired
+	if !configured {
+		servers["vassago"] = map[string]any{"type": "local", "command": []string{exe, "mcp"}, "enabled": true}
 		if !dryRun {
 			if err := writeJSONAtomic(cfgPath, data); err != nil {
 				return st, err
@@ -281,13 +279,21 @@ func configureCodexTOML(name, cfgPath string, detected bool, skillPath string, s
 	content := ""
 	if b, err := os.ReadFile(cfgPath); err == nil {
 		content = string(b)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return st, err
 	}
-	st.Configured = strings.Contains(content, "[mcp_servers.opticdeck]")
+	for line := range strings.SplitSeq(content, "\n") {
+		header, _, _ := strings.Cut(line, "#")
+		switch strings.TrimSpace(header) {
+		case "[mcp_servers.vassago]", "[mcp_servers.opticdeck]", `[mcp_servers."vassago"]`, `[mcp_servers."opticdeck"]`:
+			st.Configured = true
+		}
+	}
 	if listOnly || (!detected && !explicit) {
 		return st, nil
 	}
 	if !st.Configured {
-		block := fmt.Sprintf("\n[mcp_servers.opticdeck]\ncommand = %q\nargs = [\"mcp\"]\n", exe)
+		block := fmt.Sprintf("\n[mcp_servers.vassago]\ncommand = %q\nargs = [\"mcp\"]\n", exe)
 		updated := strings.TrimRight(content, "\n") + "\n" + block
 		if strings.TrimSpace(content) == "" {
 			updated = strings.TrimLeft(block, "\n")
@@ -339,12 +345,12 @@ func writeTextAtomic(path, text string) error {
 		return err
 	}
 	if orig, err := os.ReadFile(path); err == nil {
-		bak := path + ".opticdeck.bak"
+		bak := path + ".vassago.bak"
 		if _, statErr := os.Stat(bak); errors.Is(statErr, os.ErrNotExist) {
 			_ = os.WriteFile(bak, orig, 0600)
 		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".opticdeck-tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".vassago-tmp-*")
 	if err != nil {
 		return err
 	}

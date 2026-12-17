@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 type cancellableEngine struct {
@@ -75,7 +75,9 @@ func TestAgentPauseCancelsOngoingAction(t *testing.T) {
 	e := &cancellableEngine{started: make(chan struct{})}
 	s.engine = e
 	finished := make(chan error, 1)
-	go func() { finished <- s.act(context.Background(), model.Action{Action: "press_key", Key: "Return"}) }()
+	go func() {
+		finished <- s.actFrom(context.Background(), model.Action{Action: "press_key", Key: "Return"}, "api")
+	}()
 	select {
 	case <-e.started:
 	case <-time.After(2 * time.Second):
@@ -95,7 +97,7 @@ func TestAgentPauseCancelsOngoingAction(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("pause failed to cancel the pending action")
 	}
-	if err := s.act(context.Background(), model.Action{Action: "press_key", Key: "Return"}); err == nil {
+	if err := s.actFrom(context.Background(), model.Action{Action: "press_key", Key: "Return"}, "api"); err == nil {
 		t.Fatal("agent action bypassed pause")
 	}
 }

@@ -1,4 +1,4 @@
-// Development-only DOM regression test. Runtime SemaDesk has no Node dependency.
+// Development-only DOM regression test. Runtime Vassago has no Node dependency.
 // Run: NODE_PATH=/path/to/node_modules node tests/frontend.cjs
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -144,6 +144,95 @@ async function checkStaleObservation(browser, origin) {
   }
 }
 
+async function checkActivity(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 1680, height: 1080 } });
+  try {
+    const history = [
+      { seq: 1, kind: 'launch', action: 'launch', detail: 'demo' },
+      { seq: 2, kind: 'action', action: 'click', node: 'button', target_name: 'Save',
+        target_role: 'button', window: 4, bounds: { x: 86, y: 80, width: 70, height: 28 }, duration_ms: 12 },
+      { seq: 3, kind: 'action', action: 'set_text', node: 'input', target_role: 'protected',
+        target_name: 'private-label', error: 'private-error', text: 'private-text', code: 'stale_observation', ok: false },
+      { seq: 4, kind: 'control', action: 'takeover', source: 'viewer' },
+    ].map(entry => ({ time: '2026-03-08T11:24:30Z', ok: true, source: 'api', ...entry }));
+    await page.addInitScript(installMock, { ...fixture, history });
+    await page.goto(origin);
+    const activity = page.getByRole('list', { name: 'Action log' });
+    await activity.getByText('Save · Window #4', { exact: true }).waitFor();
+    assert.equal(await activity.getByRole('listitem').count(), 4);
+    assert.match(await activity.innerText(), /API · 12 ms/);
+    assert.match(await activity.innerText(), /Protected field/);
+    assert.doesNotMatch(await activity.innerText(), /private-|Guardar|Nombre/);
+    assert.equal(await page.locator('.action-flash, .action-failed').count(), 0, 'history must not replay highlights');
+    const locate = activity.getByRole('button', { name: /Locate recorded area for Click/ });
+    await locate.focus();
+    await page.keyboard.press('Enter');
+    const area = page.locator('#recorded-area');
+    await area.waitFor();
+    assert.deepEqual(await area.evaluate(el => [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight,
+      getComputedStyle(el).pointerEvents]), [86, 80, 70, 28, 'none'], 'use the recorded rectangle, not the current node');
+    assert.equal(await page.evaluate(() => __actions.length), 0, 'locating sends no input');
+    const filter = page.getByRole('combobox', { name: 'Filter activity' });
+    await filter.selectOption('failed');
+    assert.equal(await activity.getByRole('listitem').count(), 1);
+    assert.match(await activity.innerText(), /Target changed/);
+    await filter.selectOption('capture');
+    await page.getByText('No matching events.').waitFor();
+    await page.evaluate(() => {
+      const capture = { seq: 5, kind: 'capture', source: 'api', action: 'capture', detail: '2 frame(s) 300x100' };
+      __ws.emit({ ...__snapshot, history: [...__snapshot.history.slice(2), capture] });
+      __ws.emit({ type: 'log', ...capture });
+      __ws.emit({ type: 'log', seq: 6, kind: 'action', source: 'viewer', action: 'click', x: 0, y: 12 });
+    });
+    assert.equal(await activity.getByRole('listitem').count(), 1, 'overlapping snapshots and live events must be deduplicated');
+    assert.match(await activity.innerText(), /300x100/);
+    assert.match(await page.locator('#latest-action-text').innerText(), /Click · \(0, 12\)/);
+    assert.equal(await page.locator('#live-point').evaluate(el => !el.hidden && el.offsetLeft === 0 && el.offsetTop === 12), true);
+    await filter.selectOption('viewer');
+    assert.equal(await activity.getByRole('listitem').count(), 2);
+    await activity.getByRole('button', { name: /Locate recorded area for Click/ }).click();
+    assert.equal(await area.evaluate(el => el.classList.contains('point') && el.offsetLeft === 0 && el.offsetTop === 12), true);
+    await filter.selectOption('all');
+    assert.equal(await activity.getByRole('listitem').count(), 6);
+    await page.setViewportSize({ width: 360, height: 660 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    await page.evaluate(() => {
+      for (let seq = 8; seq <= 210; seq++) __ws.emit({ type: 'log', seq, kind: 'phase', action: 'working' });
+    });
+    await page.locator('#activity-gap').waitFor();
+    assert.equal(await activity.getByRole('listitem').count(), 200);
+    const atEnd = () => {
+      const log = document.getElementById('action-log');
+      return log.scrollHeight - log.clientHeight - log.scrollTop < 2;
+    };
+    await page.waitForFunction(atEnd);
+    await activity.evaluate(el => { el.scrollTop = 0; });
+    await page.waitForFunction(() => !document.getElementById('activity-follow').checked);
+    await page.evaluate(() => __ws.emit({ type: 'log', seq: 211, kind: 'control', action: 'disconnect' }));
+    assert.match(await page.locator('#latest-action-text').innerText(), /Agent paused/);
+    assert.equal(await page.evaluate(atEnd), false);
+    await page.getByRole('checkbox', { name: 'Follow latest' }).check();
+    await page.waitForFunction(atEnd);
+
+    let loads = 0;
+    await page.route(/\/api\/report\?/, async route => {
+      assert.equal(new URL(route.request().url()).searchParams.get('limit'), '500');
+      await route.fulfill(++loads === 1 ? { body: '# Demo report' } : { status: 503 });
+    });
+    const report = page.getByRole('dialog', { name: 'Session report' });
+    await page.getByRole('button', { name: 'Report' }).click();
+    await report.getByText('# Demo report').waitFor();
+    assert.equal(await report.getByRole('link').getAttribute('download'), 'vassago-report.md');
+    await report.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('button', { name: 'Report' }).click();
+    await report.getByText('Could not load session report.').waitFor();
+    assert.equal(await report.getByRole('link').count(), 0, 'a failed refresh must not offer a stale download');
+    assert.equal(await report.getByRole('button', { name: 'Copy Markdown' }).isDisabled(), true);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkContactSheet(browser, origin) {
   const page = await browser.newPage();
   let downloads = 0;
@@ -177,7 +266,7 @@ async function checkContactSheet(browser, origin) {
     assert.deepEqual(await image.evaluate(img => [img.naturalWidth, img.naturalHeight]), [1488, 684]);
     const save = preview.getByRole('link', { name: 'Save JPEG' });
     assert.match(await save.getAttribute('href'), /^blob:/);
-    assert.match(await save.getAttribute('download'), /^opticdeck-contact-sheet-.*\.jpg$/);
+    assert.match(await save.getAttribute('download'), /^vassago-contact-sheet-.*\.jpg$/);
     assert.equal(downloads, 0, 'the preview does not write a file');
     await preview.getByRole('button', { name: 'Close', exact: true }).click();
     await preview.waitFor({ state: 'hidden' });
@@ -260,7 +349,7 @@ async function checkContactSheet(browser, origin) {
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
       headless: true,
-      args: process.env.SEMADESK_TEST_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [],
+      args: (process.env.VASSAGO_TEST_NO_SANDBOX || process.env.SEMADESK_TEST_NO_SANDBOX) === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [],
     });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const errors = [];
@@ -269,6 +358,7 @@ async function checkContactSheet(browser, origin) {
     await page.route(/\/api\/(control|stop)$/, async route => {
       const request = route.request();
       const endpoint = new URL(request.url()).pathname;
+      assert.equal(request.headers()['x-vassago-source'], 'viewer');
       controls.push({ endpoint, method: request.method(), auth: request.headers().authorization, data: request.postDataJSON() });
       const result = endpoint === '/api/control'
         ? { ok: true, control: { paused: request.postDataJSON().paused, owner: '' } }
@@ -296,7 +386,7 @@ async function checkContactSheet(browser, origin) {
     await page.keyboard.press('Alt+Shift+P');
     const resume = page.getByRole('button', { name: 'Resume agent', exact: true });
     await resume.waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Take control', exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole('button', { name: 'Take control', exact: true }).isDisabled(), false, 'the ownerless pause allows direct takeover');
     await resume.click();
     await page.getByRole('button', { name: 'Pause agent', exact: true }).waitFor();
     assert.deepEqual(controls, [true, false].map(paused => ({
@@ -415,9 +505,10 @@ async function checkContactSheet(browser, origin) {
     assert.equal(await page.locator('#connection').textContent(), 'Session stopped');
     assert.deepEqual(errors, []);
     const origin = `http://127.0.0.1:${server.address().port}`;
+    await checkActivity(browser, origin);
     await checkStaleObservation(browser, origin);
     await checkContactSheet(browser, origin);
-    console.log('PASS frontend: ARIA, UTF-8 input, stale observations, activity, app outlines, agent state, pause, takeover, clipboard, stop confirmation, and timed JPEG contact sheets');
+    console.log('PASS frontend: ARIA, UTF-8 input, stale observations, activity filters, history recovery, recorded locations, app outlines, agent state, pause, takeover, clipboard, stop confirmation, and timed JPEG contact sheets');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

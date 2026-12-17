@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=OpticDeck
+Name=Vassago
 Comment=Open a private virtual Linux desktop in your browser
-Exec=opticdeck open
-Icon=opticdeck
+Exec=vassago open
+Icon=vassago
 Terminal=false
 Type=Application
 Categories=Utility;

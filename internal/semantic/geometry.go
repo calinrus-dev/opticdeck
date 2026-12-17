@@ -3,8 +3,8 @@ package semantic
 import (
 	"strings"
 
-	"github.com/calinrus-dev/semadesk/internal/desktop"
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/desktop"
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 func intersect(a, b model.Rect) model.Rect {
@@ -18,13 +18,12 @@ func intersect(a, b model.Rect) model.Rect {
 
 func area(r model.Rect) int64 { return int64(max(0, r.Width)) * int64(max(0, r.Height)) }
 
-// subtract preserves the visible portions around an occluding window.
-func subtract(a, cover model.Rect) []model.Rect {
+// appendVisible appends the visible portions around an occluding window.
+func appendVisible(out []model.Rect, a, cover model.Rect) []model.Rect {
 	i := intersect(a, cover)
 	if area(i) == 0 {
-		return []model.Rect{a}
+		return append(out, a)
 	}
-	out := []model.Rect{}
 	add := func(r model.Rect) {
 		if area(r) > 0 {
 			out = append(out, r)
@@ -40,7 +39,10 @@ func subtract(a, cover model.Rect) []model.Rect {
 // A DOM element has one rectangle. Choosing the largest visible fragment is
 // conservative: it cannot cover a foreground window or invent a hit target.
 func visibleBounds(r model.Rect, window uint32, z int, windows []desktop.Window) model.Rect {
-	parts := []model.Rect{r}
+	// A single overlap yields at most four fragments. Reuse two local
+	// buffers across windows, growing only for more complex occlusion.
+	parts, next := make([]model.Rect, 1, 4), make([]model.Rect, 0, 4)
+	parts[0] = r
 	for _, w := range windows {
 		if w.ID == window || w.Z <= z {
 			continue
@@ -49,14 +51,19 @@ func visibleBounds(r model.Rect, window uint32, z int, windows []desktop.Window)
 		if area(cover) == 0 {
 			cover = w.Bounds
 		}
-		next := []model.Rect{}
-		for _, p := range parts {
-			next = append(next, subtract(p, cover)...)
+		if area(intersect(r, cover)) == 0 {
+			continue
 		}
-		parts = next
-		if len(parts) > 128 {
+		for _, p := range parts {
+			next = appendVisible(next, p, cover)
+			if len(next) > 128 {
+				return model.Rect{}
+			}
+		}
+		if len(next) == 0 {
 			return model.Rect{}
 		}
+		parts, next = next, parts[:0]
 	}
 	best := model.Rect{}
 	for _, p := range parts {
@@ -89,8 +96,10 @@ func matchWindow(bounds model.Rect, pid uint32, windows []desktop.Window) (deskt
 	return best, bestScore >= 0
 }
 
+var roleSeparators = strings.NewReplacer("_", " ", "-", " ")
+
 func ownsWindow(role string) bool {
-	role = strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(strings.TrimSpace(role)))
+	role = roleSeparators.Replace(strings.ToLower(strings.TrimSpace(role)))
 	switch role {
 	case "menu", "popup menu", "tool tip", "tooltip", "frame", "window", "dialog", "alert", "notification", "file chooser", "color chooser", "font chooser", "input method window":
 		return true

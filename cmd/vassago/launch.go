@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/calinrus-dev/vassago/internal/model"
 )
 
 func launchArguments(toolkit string, argv []string) ([]string, error) {
@@ -12,7 +14,7 @@ func launchArguments(toolkit string, argv []string) ([]string, error) {
 	case "qt":
 		// Qt 6.4 can emit its enabled signal before the bridge connects when
 		// the address is explicit. Let Qt discover our private session bus.
-		return append([]string{"env", "-u", "AT_SPI_BUS_ADDRESS", "-u", "ATSPI_BUS_ADDRESS"}, argv...), nil
+		return append(model.QtLaunchPrefix(), argv...), nil
 	case "electron":
 		for _, arg := range argv[1:] {
 			if arg == "--" {

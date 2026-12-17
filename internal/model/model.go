@@ -72,8 +72,15 @@ type WindowCommand struct {
 }
 
 type ReportEntry struct {
+	Seq        uint64 `json:"seq"`
+	Source     string `json:"source"`
+	TargetRole string `json:"target_role,omitempty"`
+	Window     uint32 `json:"window,omitempty"`
+	Bounds     *Rect  `json:"bounds,omitempty"`
+	X          *int   `json:"x,omitempty"`
+	Y          *int   `json:"y,omitempty"`
 	Time       string `json:"time"`
-	Kind       string `json:"kind"` // action, phase, launch, capture, window, notify
+	Kind       string `json:"kind"` // action, phase, launch, capture, window, notify, control
 	Action     string `json:"action,omitempty"`
 	Node       string `json:"node,omitempty"`
 	TargetName string `json:"target_name,omitempty"`
@@ -126,4 +133,9 @@ type Snapshot struct {
 	History     []ReportEntry  `json:"history,omitempty"`
 	Summary     *ReportSummary `json:"summary,omitempty"`
 	Preferences *Preferences   `json:"preferences,omitempty"`
+}
+
+// QtLaunchPrefix lets the Qt bridge discover the private session bus.
+func QtLaunchPrefix() []string {
+	return []string{"env", "-u", "AT_SPI_BUS_ADDRESS", "-u", "ATSPI_BUS_ADDRESS"}
 }

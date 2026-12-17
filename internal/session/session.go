@@ -127,7 +127,7 @@ func Start(ctx context.Context, cfg Config, log io.Writer) (_ *Session, err erro
 		"-geometry", fmt.Sprintf("%dx%d", cfg.Width, cfg.Height), "-depth", "24", "-AlwaysShared",
 		"-SecurityTypes", "None", "-SendCutText=0", "-AcceptCutText=0",
 		"-rfbport", "-1", "-rfbunixpath", s.RFBSocket, "-rfbunixmode", "0600",
-		"-nolisten", "tcp", "-auth", auth, "-desktop", "OpticDeck")
+		"-nolisten", "tcp", "-auth", auth, "-desktop", "Vassago")
 	vc.Env, vc.Stdout, vc.Stderr = s.env, log, log
 	if _, err = s.start(vc, true); err != nil {
 		return nil, fmt.Errorf("start Xvnc: %w", err)

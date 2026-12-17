@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/kwin"
-	"github.com/calinrus-dev/semadesk/internal/model"
+	"github.com/calinrus-dev/vassago/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/model"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -216,7 +216,7 @@ func (n *Notifier) sendDBusNotification(ctx context.Context, ev Event) error {
 		urgency = 0 // low
 	}
 	hints := map[string]dbus.Variant{
-		"desktop-entry":  dbus.MakeVariant("opticdeck"),
+		"desktop-entry":  dbus.MakeVariant("vassago"),
 		"transient":      dbus.MakeVariant(true),
 		"suppress-sound": dbus.MakeVariant(true),
 		"urgency":        dbus.MakeVariant(urgency),
@@ -224,7 +224,7 @@ func (n *Notifier) sendDBusNotification(ctx context.Context, ev Event) error {
 	var id uint32
 	return bus.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").
 		CallWithContext(nctx, "org.freedesktop.Notifications.Notify", 0,
-			"OpticDeck", uint32(0), "opticdeck", ev.Title, ev.Body, []string{}, hints, int32(4500)).
+			"Vassago", uint32(0), "vassago", ev.Title, ev.Body, []string{}, hints, int32(4500)).
 		Store(&id)
 }
 

@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calinrus-dev/semadesk/internal/host"
-	"github.com/calinrus-dev/semadesk/internal/kwin"
-	"github.com/calinrus-dev/semadesk/internal/server"
+	"github.com/calinrus-dev/vassago/internal/host"
+	"github.com/calinrus-dev/vassago/internal/kwin"
+	"github.com/calinrus-dev/vassago/internal/server"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -34,7 +34,7 @@ func hostView(args []string) error {
 	allowInput := flags.Bool("allow-input", false, "permit one browser to send keyboard and pointer input")
 	monitorScale := flags.Float64("monitor-scale", 0, "Wayland monitor scale for pointer input (0 = auto-detect KDE/KWin, or 1..8)")
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: opticdeck host-view [--x11] [--allow-input] [--monitor-scale SCALE]\n\nView the current Linux desktop in a local browser. Wayland shares one monitor.\nWith --x11, TigerVNC shares the current X11 display and asks before each connection.\nPress Ctrl+C to stop.")
+		fmt.Fprintln(flags.Output(), "Usage: vassago host-view [--x11] [--allow-input] [--monitor-scale SCALE]\n\nView the current Linux desktop in a local browser. Wayland shares one monitor.\nWith --x11, TigerVNC shares the current X11 display and asks before each connection.\nPress Ctrl+C to stop.")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -78,7 +78,7 @@ func hostView(args []string) error {
 			autoScaled = scale > 1
 		}
 	}
-	dir, err := os.MkdirTemp("", "opticdeck-host-")
+	dir, err := os.MkdirTemp("", "vassago-host-")
 	if err != nil {
 		return err
 	}
@@ -164,9 +164,9 @@ func hostView(args []string) error {
 		link += "#" + fragment.Encode()
 	}
 	if autoScaled {
-		fmt.Printf("OpticDeck host view (auto-detected KWin monitor scale: %g)\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", scale, link)
+		fmt.Printf("Vassago host view (auto-detected KWin monitor scale: %g)\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", scale, link)
 	} else {
-		fmt.Printf("OpticDeck host view\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", link)
+		fmt.Printf("Vassago host view\nOpen this private URL, choose a sharing mode and accept the desktop prompt:\n%s\nPress Ctrl+C to stop.\n", link)
 	}
 	select {
 	case <-ctx.Done():
@@ -199,7 +199,7 @@ func hostBackendArgs(socket, x11Display string, allowInput bool) []string {
 	args := []string{
 		"-rfbport", "-1", "-rfbunixpath", socket, "-rfbunixmode", "0600",
 		"-SecurityTypes", "None",
-		"-AcceptKeyEvents=" + input, "-AcceptPointerEvents=" + input, "-AlwaysShared", "-desktop", "OpticDeck Host View",
+		"-AcceptKeyEvents=" + input, "-AcceptPointerEvents=" + input, "-AlwaysShared", "-desktop", "Vassago Host View",
 	}
 	if x11Display != "" {
 		return append(args, "-display", x11Display, "-QueryConnect", "-QueryConnectTimeout", "60",

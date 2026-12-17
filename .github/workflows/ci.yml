@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run native Windows UI Automation smoke test
         shell: powershell -NoProfile -NonInteractive -MTA -File {0}
-        run: ./cmd/opticdeck-win/smoke.ps1
+        run: ./cmd/vassago-win/smoke.ps1
 
   linux:
     runs-on: ubuntu-24.04
@@ -33,11 +33,13 @@ jobs:
       - name: Install integration dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server openbox at-spi2-core dbus dbus-x11 x11-utils libgtk-3-bin xfonts-base fonts-dejavu-core xterm zenity qt6-base-dev qt6-qpa-plugins python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server openbox xvfb xauth at-spi2-core dbus dbus-x11 x11-utils libgtk-3-bin xfonts-base fonts-dejavu-core xterm zenity qt6-base-dev qt6-qpa-plugins python3-gi gir1.2-gtk-3.0
       - name: Unit tests
         run: make test
       - name: Race detector
         run: make race
+      - name: Native X11 and session lifecycle
+        run: xvfb-run -a sh -c 'SEMADESK_TEST_DISPLAY="$DISPLAY" SEMADESK_SESSION_INTEGRATION=1 go test -race -count=1 ./internal/desktop ./internal/session'
       - name: Static analysis
         run: make vet
       - name: Browser overlay tests
@@ -47,18 +49,27 @@ jobs:
           CHROMIUM_EXECUTABLE="$(node -p 'require("playwright").chromium.executablePath()')" make frontend-test
       - name: Build and session integration
         run: make smoke
+      - name: Test installation and command aliases
+        run: |
+          prefix=$(mktemp -d)
+          make install PREFIX="$prefix"
+          for name in vassago opticdeck semadesk; do
+            test "$("$prefix/bin/$name" version)" = "$(./bin/vassago version)"
+          done
+          HOME="$prefix/test-home" "$prefix/bin/vassago" setup --client codex
+          cmp SKILL.md "$prefix/test-home/.codex/skills/vassago/SKILL.md"
       - name: Live browser and GTK session
         run: |
           state=$(mktemp -d)
-          trap './bin/opticdeck stop --state-dir "$state" >/dev/null 2>&1 || true' EXIT
-          ./bin/opticdeck start --state-dir "$state" >/dev/null
-          ./bin/opticdeck launch --state-dir "$state" -- gtk-builder-tool preview "$PWD/tests/fixture.ui" >/dev/null
+          trap './bin/vassago stop --state-dir "$state" >/dev/null 2>&1 || true' EXIT
+          ./bin/vassago start --state-dir "$state" >/dev/null
+          ./bin/vassago launch --state-dir "$state" -- gtk-builder-tool preview "$PWD/tests/fixture.ui" >/dev/null
           CHROMIUM_EXECUTABLE="$(node -p 'require("playwright").chromium.executablePath()')" \
-            SEMADESK_STATE="$state/state.json" node tests/browser.cjs
+            VASSAGO_STATE="$state/state.json" node tests/browser.cjs
       - name: Run GTK and Qt benchmark smoke test
         shell: bash
         run: |
-          OPTICDECK_BENCH_SAMPLES=5 PYTHON=/usr/bin/python3 XVNC=Xtigervnc \
+          VASSAGO_BENCH_SAMPLES=5 PYTHON=/usr/bin/python3 XVNC=Xtigervnc \
             CHROMIUM_EXECUTABLE="$(command -v google-chrome)" node benchmarks/run.cjs gtk qt | tee toolkit-benchmarks.json
       - uses: actions/upload-artifact@v4
         if: always()

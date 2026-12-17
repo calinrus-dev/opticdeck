@@ -20,11 +20,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
-	"github.com/calinrus-dev/semadesk/internal/model"
-	"github.com/calinrus-dev/semadesk/internal/notify"
-	"github.com/calinrus-dev/semadesk/internal/web"
+	"github.com/calinrus-dev/vassago/internal/model"
+	"github.com/calinrus-dev/vassago/internal/notify"
+	"github.com/calinrus-dev/vassago/internal/web"
 	"github.com/gorilla/websocket"
 )
 
@@ -92,6 +93,7 @@ type Server struct {
 	lastActivity     time.Time
 	revCh            chan struct{}
 	history          []model.ReportEntry
+	eventSeq         uint64
 	actionsTotal     int
 	actionsOK        int
 	actionsFailed    int
@@ -306,6 +308,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	result := map[string]any{
 		"ok":             true,
+		"running":        true,
 		"revision":       s.snapshot.Revision,
 		"width":          s.snapshot.Width,
 		"height":         s.snapshot.Height,
@@ -319,7 +322,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	writeJSON(w, 200, result)
 }
-func (s *Server) snapshotLocked() model.Snapshot {
+func (s *Server) snapshotLocked(includeHistory bool) model.Snapshot {
 	result := s.snapshot
 	result.Control = s.control
 	result.AgentStatus = s.agentStatus
@@ -330,12 +333,8 @@ func (s *Server) snapshotLocked() model.Snapshot {
 		prefs = s.notifier.Preferences()
 	}
 	result.Preferences = &prefs
-	if len(s.history) > 0 {
-		start := 0
-		if len(s.history) > 100 {
-			start = len(s.history) - 100
-		}
-		result.History = append([]model.ReportEntry(nil), s.history[start:]...)
+	if includeHistory {
+		result.History = s.recentLocked(100)
 	}
 	return result
 }
@@ -348,7 +347,7 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 		s.refresh()
 	}
 	s.mu.Lock()
-	result := s.snapshotLocked()
+	result := s.snapshotLocked(r.URL.Query().Get("history") != "0")
 	failed := s.lastError != ""
 	s.mu.Unlock()
 	if fresh && failed {
@@ -485,6 +484,9 @@ func (s *Server) publish(nodes []model.Node) {
 	s.broadcastLocked(d)
 }
 func (s *Server) broadcastLocked(v any) {
+	if len(s.clients) == 0 {
+		return
+	}
 	b, e := json.Marshal(v)
 	if e != nil {
 		return
@@ -521,7 +523,7 @@ func (s *Server) actionHTTP(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &a) {
 		return
 	}
-	err := s.act(r.Context(), a)
+	err := s.actFrom(r.Context(), a, eventSource(r))
 	if errors.Is(err, errStaleObservation) {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "stale_observation", "error": err.Error()})
 		return
@@ -532,33 +534,62 @@ func (s *Server) actionHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "id": a.ID})
 }
-func (s *Server) act(ctx context.Context, a model.Action) error {
-	s.gate.Lock()
-	defer s.gate.Unlock()
-	actionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	stopOnClose := context.AfterFunc(s.ctx, cancel)
-	defer stopOnClose()
-	s.mu.Lock()
-	if s.control.Paused {
-		s.mu.Unlock()
-		return errors.New("agent actions are paused")
-	}
-	s.actionCancel = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.actionCancel = nil
-		s.mu.Unlock()
-	}()
-	if len(a.Text) > maxMessage || !utf8.ValidString(a.Text) || len(a.Key) > 256 || len(a.Node) > 4096 ||
-		(a.ExpectName != nil && (a.Node == "" || len(*a.ExpectName) > 1024)) {
-		return errors.New("invalid action payload")
-	}
+func (s *Server) actFrom(ctx context.Context, a model.Action, source string) (result error) {
 	switch a.Action {
 	case "click", "double_click", "right_click", "move", "hover", "scroll", "drag", "set_text", "type_text", "press_key", "hold_key", "shortcut", "focus":
 	default:
 		return errors.New("unsupported action")
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	started := time.Now()
+	actionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stopOnClose := context.AfterFunc(s.ctx, cancel)
+	defer stopOnClose()
+	entry := model.ReportEntry{Kind: "action", Source: source, Action: a.Action}
+	defer func() {
+		entry.DurationMS = time.Since(started).Milliseconds()
+		entry.OK = result == nil
+		// Only fixed messages from this function enter the log. Never copy input,
+		// client-supplied node IDs, native errors or expected values into it.
+		if result != nil {
+			entry.Error = result.Error()
+			if errors.Is(result, errStaleObservation) {
+				entry.Code, entry.Error = "stale_observation", "stale observation"
+			} else if actionCtx.Err() != nil {
+				entry.Code, entry.Error = "canceled", "action canceled"
+			}
+		} else {
+			entry.Code = ""
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.actionCancel = nil
+		s.actionsTotal++
+		s.actionDurationMS += entry.DurationMS
+		if entry.OK {
+			s.actionsOK++
+		} else {
+			s.actionsFailed++
+		}
+		if entry.Code == "stale_observation" {
+			s.staleCount++
+		}
+		s.recordEntryLocked(entry)
+	}()
+	s.mu.Lock()
+	if s.control.Paused {
+		s.mu.Unlock()
+		entry.Code = "paused"
+		return errors.New("agent actions are paused")
+	}
+	s.actionCancel = cancel
+	s.mu.Unlock()
+	entry.Code = "invalid_action"
+	if len(a.Text) > maxMessage || !utf8.ValidString(a.Text) || len(a.Key) > 256 || len(a.Node) > 4096 ||
+		(a.ExpectName != nil && (a.Node == "" || len(*a.ExpectName) > 1024)) {
+		return errors.New("invalid action payload")
 	}
 	if a.Action == "hold_key" && (a.Key == "" || a.DurationMS < 100 || a.DurationMS > 2000) {
 		return errors.New("hold_key requires a key and duration_ms between 100 and 2000")
@@ -569,6 +600,7 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 	if a.Action == "drag" && (a.ToX == nil || a.ToY == nil) {
 		return errors.New("drag requires to_x and to_y")
 	}
+	entry.Code = "invalid_target"
 	// A fresh scan makes an ID insufficient to act on a widget that was removed,
 	// hidden, moved or covered since the last browser update.
 	if a.Node != "" || a.X != nil || a.Y != nil || a.ExpectRevision != nil {
@@ -587,13 +619,22 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 	width, height := s.snapshot.Width, s.snapshot.Height
 	revision := s.snapshot.Revision
 	s.mu.Unlock()
+	if exists {
+		entry.Node, entry.TargetName, entry.TargetRole, entry.Window = n.ID, activityTargetName(n), n.Role, n.Window
+		if n.VisionFallback {
+			entry.TargetRole = "vision_fallback"
+		}
+		if slices.Contains(n.States, "protected") {
+			entry.TargetRole = "protected"
+		}
+		bounds := n.Bounds
+		entry.Bounds = &bounds
+	}
+	if a.X != nil && a.Y != nil && *a.X >= 0 && *a.Y >= 0 && *a.X < width && *a.Y < height {
+		x, y := *a.X, *a.Y
+		entry.X, entry.Y = &x, &y
+	}
 	if (a.ExpectRevision != nil && *a.ExpectRevision != revision) || (a.ExpectName != nil && (!exists || *a.ExpectName != n.Name)) {
-		s.mu.Lock()
-		s.actionsTotal++
-		s.actionsFailed++
-		s.staleCount++
-		s.recordEntryLocked(model.ReportEntry{Kind: "action", Action: a.Action, Node: a.Node, TargetName: activityTargetName(n), OK: false, Code: "stale_observation", Error: "stale observation"})
-		s.mu.Unlock()
 		return errStaleObservation
 	}
 	if a.Node != "" && !exists {
@@ -623,63 +664,19 @@ func (s *Server) act(ctx context.Context, a model.Action) error {
 	}
 	if a.ExpectFrame != "" {
 		if err := s.validateFrame(a.ExpectFrame, a.X, a.Y); err != nil {
-			if errors.Is(err, errStaleObservation) {
-				s.mu.Lock()
-				s.actionsTotal++
-				s.actionsFailed++
-				s.staleCount++
-				s.recordEntryLocked(model.ReportEntry{Kind: "action", Action: a.Action, Node: a.Node, OK: false, Code: "stale_observation", Error: "frame changed"})
-				s.mu.Unlock()
-			}
 			return err
 		}
 	}
 	if err := actionCtx.Err(); err != nil {
 		return err
 	}
-	started := time.Now()
 	err := s.engine.Act(actionCtx, a, n)
-	durMS := time.Since(started).Milliseconds()
-	safeErr := ""
-	if err != nil {
-		safeErr = "native action failed"
-	}
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	target := activityTargetName(n)
 	s.mu.Lock()
 	s.lastActivity = time.Now().UTC()
-	s.actionsTotal++
-	s.actionDurationMS += durMS
-	if err == nil {
-		s.actionsOK++
-	} else {
-		s.actionsFailed++
-	}
-	s.recordEntryLocked(model.ReportEntry{
-		Time:       nowStr,
-		Kind:       "action",
-		Action:     a.Action,
-		Node:       a.Node,
-		TargetName: target,
-		OK:         err == nil,
-		Error:      safeErr,
-		DurationMS: durMS,
-	})
-	sum := s.summaryLocked()
-	s.broadcastLocked(map[string]any{
-		"type":        "log",
-		"time":        nowStr,
-		"action":      a.Action,
-		"node":        a.Node,
-		"target_name": target,
-		"ok":          err == nil,
-		"error":       safeErr,
-		"duration_ms": durMS,
-		"summary":     sum,
-	})
 	s.mu.Unlock()
 	if err != nil {
-		return errors.New(safeErr)
+		entry.Code = "native_error"
+		return errors.New("native action failed")
 	}
 	select {
 	case s.refreshes <- struct{}{}:
@@ -721,31 +718,26 @@ func (s *Server) launchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	s.mu.Lock()
-	paused := s.control.Paused
-	s.mu.Unlock()
-	if paused {
-		writeError(w, 409, "agent actions are paused by human takeover")
+	entry := model.ReportEntry{Kind: "launch", Source: eventSource(r), Action: "launch", Detail: launchName(v.Argv)}
+	if s.rejectPaused(w, entry) {
 		return
 	}
 	if s.launch == nil {
 		writeError(w, 503, "application launch unavailable")
 		return
 	}
+	started := time.Now()
 	pid, err := s.launch(v.Argv)
-	appBase := filepath.Base(v.Argv[0])
+	entry.DurationMS = time.Since(started).Milliseconds()
+	entry.OK = err == nil
 	s.mu.Lock()
 	s.lastActivity = time.Now().UTC()
 	if err == nil {
 		s.launchesTotal++
+	} else {
+		entry.Error = "application launch failed"
 	}
-	s.recordEntryLocked(model.ReportEntry{
-		Kind:   "launch",
-		Action: "launch",
-		Detail: appBase,
-		OK:     err == nil,
-		Error:  safeLaunchErr(err),
-	})
+	s.recordEntryLocked(entry)
 	s.mu.Unlock()
 	if err != nil {
 		writeError(w, 400, "application launch failed")
@@ -754,12 +746,33 @@ func (s *Server) launchHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "pid": pid})
 }
 
-func safeLaunchErr(err error) string {
-	if err == nil {
+// Recognize only the fixed Qt launcher prefix. Never log generic arguments.
+func launchName(argv []string) string {
+	prefix := model.QtLaunchPrefix()
+	if len(argv) > len(prefix) && slices.Equal(argv[:len(prefix)], prefix) {
+		argv = argv[len(prefix):]
+	}
+	name := filepath.Base(argv[0])
+	if len(name) > 255 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return ""
 	}
-	return "application launch failed"
+	return name
 }
+
+func (s *Server) rejectPaused(w http.ResponseWriter, entry model.ReportEntry) bool {
+	s.mu.Lock()
+	paused := s.control.Paused
+	if paused {
+		entry.Code, entry.Error = "paused", "agent actions are paused"
+		s.recordEntryLocked(entry)
+	}
+	s.mu.Unlock()
+	if paused {
+		writeError(w, http.StatusConflict, entry.Error)
+	}
+	return paused
+}
+
 func (s *Server) stopHTTP(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, http.MethodPost) {
 		return
@@ -869,7 +882,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clients[id] = c
-	b, _ := json.Marshal(s.snapshotLocked())
+	b, _ := json.Marshal(s.snapshotLocked(true))
 	s.enqueueLocked(c, b)
 	s.mu.Unlock()
 	s.gate.Unlock()
@@ -879,10 +892,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if s.clients[id] == c {
 			delete(s.clients, id)
 			if s.control.Owner == id {
-				s.control = model.Control{}
+				// A dropped connection is not consent to hand control back.
+				s.control = model.Control{Paused: true}
 				s.manualToken = ""
 				s.closeRFBLocked()
 				s.broadcastLocked(map[string]any{"type": "control", "control": s.control})
+				s.recordEntryLocked(model.ReportEntry{Kind: "control", Action: "disconnect", Source: "viewer", OK: true})
 			}
 		}
 		s.mu.Unlock()
@@ -907,12 +922,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		switch m.Type {
 		case "snapshot":
 			s.mu.Lock()
-			b, _ := json.Marshal(s.snapshotLocked())
+			b, _ := json.Marshal(s.snapshotLocked(true))
 			s.enqueueLocked(c, b)
 			s.mu.Unlock()
 			continue
 		case "action":
-			actionErr = s.act(s.ctx, m.Action)
+			actionErr = s.actFrom(s.ctx, m.Action, "viewer")
 		case "takeover":
 			actionErr = s.takeover(id, m.Paused)
 		case "clipboard", "clipboard_get":
@@ -968,8 +983,11 @@ func (s *Server) takeover(id string, paused bool) error {
 	if s.clients[id] == nil {
 		return errors.New("unknown human client")
 	}
-	if s.control.Paused && s.control.Owner != id {
+	if s.control.Owner != "" && s.control.Owner != id {
 		return errors.New("another human owns takeover")
+	}
+	if !paused && s.control.Owner != id {
+		return errors.New("manual control is not held by this viewer")
 	}
 	if paused {
 		var secret [32]byte
@@ -988,6 +1006,11 @@ func (s *Server) takeover(id string, paused bool) error {
 		b, _ := json.Marshal(map[string]any{"type": "lease", "token": s.manualToken})
 		s.enqueueLocked(s.clients[id], b)
 	}
+	action := "release"
+	if paused {
+		action = "takeover"
+	}
+	s.recordEntryLocked(model.ReportEntry{Kind: "control", Action: action, Source: "viewer", OK: true})
 	return nil
 }
 func (s *Server) closeRFBLocked() {
@@ -997,4 +1020,4 @@ func (s *Server) closeRFBLocked() {
 		delete(s.rfbs, ws)
 	}
 }
-func (s *Server) String() string { return fmt.Sprintf("SemaDesk HTTP %s", s.cfg.Address) }
+func (s *Server) String() string { return fmt.Sprintf("Vassago HTTP %s", s.cfg.Address) }
